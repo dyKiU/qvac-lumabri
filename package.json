@@ -83,10 +83,18 @@
     "@types/node": "20.19.43",
     "tsx": "^4.23.15",
     "typescript": "5.9.3",
-    "zod": "4.6.5"
+    "zod": "4.6.7"
   },
   "overrides": {
-    "@fastify/static": "10.1.2"
+    "@fastify/busboy@3": "3.2.6",
+    "@fastify/static": "10.1.12",
+    "brace-expansion@5": "5.0.13",
+    "fast-uri@3": "3.1.9",
+    "fast-uri@4": "4.2.4",
+    "fastify@5": "5.12.8",
+    "glob@14": "14.0.6",
+    "js-yaml@4": "4.3.2",
+    "minimatch@11": "11.0.9"
   },
   "keywords": [
     "qvac",
