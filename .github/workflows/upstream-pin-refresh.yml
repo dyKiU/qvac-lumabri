@@ -61,13 +61,18 @@ jobs:
           node-version: 22
           cache: npm
 
+      # No token and no lifecycle scripts: esbuild (via tsx) runs from its
+      # platform optionalDependency without its postinstall step.
+      - name: Install tooling
+        if: steps.gate.outputs.refresh == 'true'
+        run: npm ci --ignore-scripts
+
       - name: Update dev-next pins
         if: steps.gate.outputs.refresh == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          npm ci
           node --import tsx scripts/refresh-candidate-pins.mts
           npm run docs:contracts
           if git diff --quiet -- contracts.json README.md; then
