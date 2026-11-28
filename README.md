@@ -87,7 +87,7 @@ gate releases. The daily Upstream compatibility canary builds `dev-next` and
 `upstream-head`, and `check:freshness` compares the `dev-next` QVAC pins with
 npm `latest`.
 <!-- runtime:start -->
-Node.js is `>=20 <23`; Zod is `>=4.4.3 <5.0.0`. Source-built QVAC workers use Bare runtime `bare-runtime@1.34.1`.
+Node.js is `>=20 <23`; Zod is `>=4.6.7 <5.0.0`. Source-built QVAC workers use Bare runtime `bare-runtime@1.34.1`.
 <!-- runtime:end -->
 
 See [QVAC contract lines](docs/qvac-contract-lines.md) for **supported vs
