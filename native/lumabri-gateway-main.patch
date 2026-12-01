@@ -870,7 +870,7 @@ index 78bafd3..37a6343 100644
      return 2;
  }
 diff --git a/tools/prepare_gguf_adapters.py b/tools/prepare_gguf_adapters.py
-index 94be353..fa80410 100644
+index 94be353..b4c8ef8 100644
 --- a/tools/prepare_gguf_adapters.py
 +++ b/tools/prepare_gguf_adapters.py
 @@ -77,7 +77,7 @@ static pthread_mutex_t lmb_olm_index_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -882,6 +882,25 @@ index 94be353..fa80410 100644
      int gguf = st_gguf_active;
      gguf_close(&st_gguf_meta); gguf_close(&st_gguf_head);
      st_gguf_active = 0;
+@@ -111,7 +111,8 @@ static int lmb_olm_declared_eos(const char *dir, int vocab) {
+ }
+ 
+ '''+anchor)
+-    s=replace_once(s,'    st_init(&m->S, snap);','    (void)lmb_olm_index(&m->S, snap);')
++    s=replace_once(s,'    st_init_multi(&m->S, snap, getenv("COLI_MODEL_DIRS"));',
++                   '    (void)lmb_olm_index(&m->S, snap);')
+     # The end token is the one the checkpoint declares. The two published
+     # OLMoE vocabularies give |||IP_ADDRESS||| and <|endoftext|> opposite ids,
+     # and each ends a reply with a different one of them, so either name alone
+@@ -122,7 +123,7 @@ static int lmb_olm_declared_eos(const char *dir, int vocab) {
+         capabilities->eos_token_id = tok_id_of(&engine->tokenizer, "<|endoftext|>");
+     if (capabilities->eos_token_id < 0)
+         capabilities->eos_token_id = tok_id_of(&engine->tokenizer, "|||IP_ADDRESS|||");''')
+-    s=replace_once(s,'    st_init(&engine->model.S, options->model_dir);',
++    s=replace_once(s,'    st_init_multi(&engine->model.S, options->model_dir, getenv("COLI_MODEL_DIRS"));',
+                    '    engine->model.gx = lmb_olm_index(&engine->model.S, options->model_dir);')
+     s=replace_once(s,'    engine->model.embed = load_t(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden);',
+                    '    engine->model.embed = load_t_gx(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden, NULL, &engine->model.gembed, 0);')
 diff --git a/tools/prepare_qwen38_gguf.py b/tools/prepare_qwen38_gguf.py
 index 53f16fe..cac078c 100644
 --- a/tools/prepare_qwen38_gguf.py
