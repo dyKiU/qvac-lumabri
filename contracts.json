@@ -108,11 +108,11 @@
       "status": "candidate",
       "adapter": "main",
       "qvac": {
-        "sdk": "0.24.0",
-        "sdkGitHead": "1f559be4e208ee7e58e775bde4dd078263ca740c",
-        "cli": "0.20.0",
-        "cliGitHead": "ee59035109a859ce29ff5e2ef4b115bb9113f4aa",
-        "sourceRef": "1f559be4e208ee7e58e775bde4dd078263ca740c",
+        "sdk": "0.25.1",
+        "sdkGitHead": "df2a73a2566b32e47288694bdfc49bebfdc44755",
+        "cli": "0.21.0",
+        "cliGitHead": "6cdd44f14d894473c838e7967cea5db1880cfcd6",
+        "sourceRef": "df2a73a2566b32e47288694bdfc49bebfdc44755",
         "delegatedPluginRpc": false
       },
       "gatewayProtocol": 1,
@@ -126,7 +126,7 @@
       "lumabri": {
         "releaseBase": "v0.8.0",
         "baseline": "post-v0.8.0",
-        "sourceRef": "dc660b6637285d120bc0277a2d5cc2b0b5dbf41d",
+        "sourceRef": "59b09f9184152fe068c3da21b0734d961fffa5c5",
         "gatewayPatch": "native/lumabri-gateway-main.patch"
       },
       "colibri": {

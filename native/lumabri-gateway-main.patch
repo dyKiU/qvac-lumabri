@@ -869,8 +869,23 @@ index 78bafd3..37a6343 100644
          "  lumabri key   [--out NAME]                                 operator keypair\n");
      return 2;
  }
+diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
+index 69a7f06..e80aeff 100644
+--- a/tools/prepare_cuda_segment.py
++++ b/tools/prepare_cuda_segment.py
+@@ -148,8 +148,8 @@ def qwen36_chain(path):
+                 '#define LMB_CC_HI(n) (lmb_cc_hi < 0 ? (n) : lmb_cc_hi)\n')
+     loops = re.compile(r"for \(int i = 0; i < (L|c->n_layers|m->c\.n_layers)( && ok)?; i\+\+\)")
+     text, count = loops.subn(lambda m: "for (int i = LMB_CC_LO; i < LMB_CC_HI(%s)%s; i++)" % (m.group(1), m.group(2) or ""), text)
+-    if count != 47:
+-        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 47" % count)
++    if count != 51:
++        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 51" % count)
+     text = once(text, "for (int i = 0; ch->dm_fmt >= 100 && i < c->n_layers; i++)",
+                 "for (int i = LMB_CC_LO; ch->dm_fmt >= 100 && i < LMB_CC_HI(c->n_layers); i++)")
+     text = once(text, "    for (; i < m->c.n_layers; i++) {", "    for (; i < LMB_CC_HI(m->c.n_layers); i++) {")
 diff --git a/tools/prepare_gguf_adapters.py b/tools/prepare_gguf_adapters.py
-index 3fd3fe0..102d9a5 100644
+index 94be353..b4c8ef8 100644
 --- a/tools/prepare_gguf_adapters.py
 +++ b/tools/prepare_gguf_adapters.py
 @@ -77,7 +77,7 @@ static pthread_mutex_t lmb_olm_index_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -882,18 +897,18 @@ index 3fd3fe0..102d9a5 100644
      int gguf = st_gguf_active;
      gguf_close(&st_gguf_meta); gguf_close(&st_gguf_head);
      st_gguf_active = 0;
-@@ -86,7 +86,8 @@ static int lmb_olm_index(shards *S, const char *dir) {
+@@ -111,7 +111,8 @@ static int lmb_olm_declared_eos(const char *dir, int vocab) {
  }
  
  '''+anchor)
 -    s=replace_once(s,'    st_init(&m->S, snap);','    (void)lmb_olm_index(&m->S, snap);')
 +    s=replace_once(s,'    st_init_multi(&m->S, snap, getenv("COLI_MODEL_DIRS"));',
 +                   '    (void)lmb_olm_index(&m->S, snap);')
-     # OLMoE ends a reply with <|endoftext|>. The upstream capability names the
-     # tokenizer's |||IP_ADDRESS||| entry, which is a different id in the real
-     # vocabulary, so a hosted chat never stopped and ran to its token limit.
-@@ -94,7 +95,7 @@ static int lmb_olm_index(shards *S, const char *dir) {
-                    '''    capabilities->eos_token_id = tok_id_of(&engine->tokenizer, "<|endoftext|>");
+     # The end token is the one the checkpoint declares. The two published
+     # OLMoE vocabularies give |||IP_ADDRESS||| and <|endoftext|> opposite ids,
+     # and each ends a reply with a different one of them, so either name alone
+@@ -122,7 +123,7 @@ static int lmb_olm_declared_eos(const char *dir, int vocab) {
+         capabilities->eos_token_id = tok_id_of(&engine->tokenizer, "<|endoftext|>");
      if (capabilities->eos_token_id < 0)
          capabilities->eos_token_id = tok_id_of(&engine->tokenizer, "|||IP_ADDRESS|||");''')
 -    s=replace_once(s,'    st_init(&engine->model.S, options->model_dir);',
