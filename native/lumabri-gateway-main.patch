@@ -936,18 +936,69 @@ index 94be353..b4c8ef8 100644
      s=replace_once(s,'    engine->model.embed = load_t(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden);',
                     '    engine->model.embed = load_t_gx(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden, NULL, &engine->model.gembed, 0);')
 diff --git a/tools/prepare_qwen38_gguf.py b/tools/prepare_qwen38_gguf.py
-index 53f16fe..cac078c 100644
+index 53f16fe..7b832fe 100644
 --- a/tools/prepare_qwen38_gguf.py
 +++ b/tools/prepare_qwen38_gguf.py
-@@ -86,14 +86,16 @@ def prepare(root):
+@@ -59,7 +59,12 @@ def prepare(root):
+         q38_gg_read(m,t,m->lmb_ple_data,0,t->nbytes);
+         m->resident_weight_bytes+=(uint64_t)t->nbytes;
+         m->ple_gg=t; m->ple_part_count=1;''')
+-    s=once(s,'        q38_gg_read(m,t,raw,row*rb,rb);','        memcpy(raw,m->lmb_ple_data+row*rb,(size_t)rb);')
++    row_anchor='        q38_gg_read(m,t,raw,row*rb,rb);'
++    if row_anchor in s:
++        s=once(s,row_anchor,'        memcpy(raw,m->lmb_ple_data+row*rb,(size_t)rb);')
++    batch_anchor='        q38_gg_read(m,t,raw,local*rb,nb);'
++    if batch_anchor in s:
++        s=once(s,batch_anchor,'        memcpy(raw,m->lmb_ple_data+local*rb,(size_t)nb);')
+     a=s.index('static void q38_load_ple(');b=s.index('\nstatic void q38_alloc_state(',a)
+     part=s[a:b];end=part.rfind('\n}')
+     part=part[:end]+'''
+@@ -72,9 +77,31 @@ def prepare(root):
+         m->resident_weight_bytes+=(uint64_t)t->nbytes;
+     }
+ '''+part[end:];s=s[:a]+part+s[b:]
+-    a=s.index('static void q38_ple_row(');b=s.index('\nstatic int64_t q38_hash_row(',a)
+-    part=s[a:b];start=part.index('    if(t->dtype==4){')
+-    part=part[:start]+'''    const uint8_t *bytes=m->lmb_ple_parts[p];
++    if 'static void q38_ple_rows(' in s:
++        a=s.index('static void q38_ple_rows(')
++        b=s.index('\nstatic void q38_ple_row(',a)
++        part=s[a:b]
++        start=part.index('    st_tensor *t=m->ple_parts[p];')
++        end=part.index('    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);',start)
++        end=part.index('\n',end)+1
++        part=part[:start]+'''    st_tensor *t=m->ple_parts[p];
++    const uint8_t *bytes=m->lmb_ple_parts[p];
++    Q38_NEED(bytes,"resident PLE table is unavailable");
++    int64_t at=local*c->ngram_head_dim;
++    int64_t n=(int64_t)count*c->ngram_head_dim;
++    if(t->dtype==4)for(int64_t d=0;d<n;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
++    else if(t->dtype==2)memcpy(out,bytes+at*4,(size_t)n*4);
++    else for(int64_t d=0;d<n;d++) {
++        uint16_t x;memcpy(&x,bytes+(at+d)*2,2);
++        out[d]=t->dtype==0?bf16_to_f32(x):f16_to_f32(x);
++    }
++    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);
++'''+part[end:]
++        s=s[:a]+part+s[b:]
++    else:
++        a=s.index('static void q38_ple_row(');b=s.index('\nstatic int64_t q38_hash_row(',a)
++        part=s[a:b];start=part.index('    if(t->dtype==4){')
++        part=part[:start]+'''    const uint8_t *bytes=m->lmb_ple_parts[p];
+     Q38_NEED(bytes,"resident PLE table is unavailable");
+     int64_t at=local*c->ngram_head_dim;
+     if(t->dtype==4)for(int d=0;d<c->ngram_head_dim;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
+@@ -85,15 +112,17 @@ def prepare(root):
+     }
  }
  ''';part=part.replace(' st_tensor *t=m->ple_parts[p]; const char *nm=m->ple_part_names[p];',' st_tensor *t=m->ple_parts[p];')
-     s=s[:a]+part+s[b:]
+-    s=s[:a]+part+s[b:]
 -    # Preparation-only temporary: never retain an unowned TLS buffer after an
 -    # engine has been unloaded, especially with a locked allocator.
 -    s=once(s,'''            static __thread uint8_t *raw; static __thread int64_t cap;
 -            if(cap<eb){free(raw);raw=(uint8_t*)malloc((size_t)eb);cap=raw?eb:0;if(!raw){fprintf(stderr,"OOM GGUF expert\\n");exit(1);}}''',
 -           '''            uint8_t *raw=(uint8_t*)malloc((size_t)eb);
++        s=s[:a]+part+s[b:]
 +    # Colibri v2.2 moved GGUF scratch into q38_scratch(); only rewrite the legacy
 +    # TLS buffer when an older engine source still carries it.
 +    tls_anchor = '''            static __thread uint8_t *raw; static __thread int64_t cap;
