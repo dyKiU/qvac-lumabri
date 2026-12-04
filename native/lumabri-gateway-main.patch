@@ -1107,7 +1107,7 @@ index 087dc35..503fc4e 100644
      s=s[:start]+body+s[end:]
      start=s.index('static int xf_a32(Model *m) {')
 diff --git a/tools/prepare_v41_range.py b/tools/prepare_v41_range.py
-index 1baacd9..6c23cb6 100644
+index 1baacd9..1ac24cd 100644
 --- a/tools/prepare_v41_range.py
 +++ b/tools/prepare_v41_range.py
 @@ -20,8 +20,8 @@ def replace_once(text, before, after):
@@ -1116,8 +1116,8 @@ index 1baacd9..6c23cb6 100644
      # functions in a future release. Deliberate revalidation is required.
 -    if hashlib.sha256(text.encode()).hexdigest() != '3dbc511047cc0fd40b09d8476d00bf6cdbef08f54ebd70cf4d10b24e10c833ff':
 -        raise ValueError('V4.1 range engine requires pinned Colibri 2.1.0')
-+    if hashlib.sha256(text.encode()).hexdigest() != 'c64697791a22b577435a77a951826bf72f6e7d33e01c2a9e097dc580893ff713':
-+        raise ValueError('V4.1 range engine requires pinned Colibri 2.2.0')
++    if hashlib.sha256(text.encode()).hexdigest() != '44c3642a3194aaebe491b4aa29af93ef2102f63776c0dc6229640c50a4e8c90b':
++        raise ValueError('V4.1 range engine requires pinned Colibri 2.3.0')
      text = replace_once(text, '#include "st.h"', '#include "v41_st.h"')
      text = replace_once(text, '    int fd_w, fd_s;\n    int64_t off_w, off_s, rows;',
                          '    int fd_w, fd_s;\n    uint8_t *resident_w, *resident_s;\n    size_t resident_w_bytes, resident_s_bytes;\n    int64_t resident_base_w, resident_base_s;\n    int64_t off_w, off_s, rows;')
