@@ -43,10 +43,29 @@ index 7db5a97..2cfc283 100644
          ('    if (!result)\n'
           '        memset(outputs, 0, (size_t)batch * d * sizeof(*outputs));\n'
 diff --git a/engine_patches/make_patches.py b/engine_patches/make_patches.py
-index c209995..ca2281f 100755
+index c209995..0042d88 100755
 --- a/engine_patches/make_patches.py
 +++ b/engine_patches/make_patches.py
-@@ -177,6 +177,8 @@ KIMI = [
+@@ -115,7 +115,8 @@ COLIBRI = [
+ INKLING = [
+     hook("static float sigmoidf(float x) { return 1.f / (1.f + expf(-x)); }\n",
+          INCLUDE, where="before"),
+-    hook("        m->euse += keff[s];\n    }\n", """#ifdef LUMIBRI_P2P
++    # Colibri v2.3 batches TOPP across tokens and folds euse into keff_sum.
++    hook("    m->ereq += (int64_t)S * K;\n    m->euse += keff_sum;\n", """#ifdef LUMIBRI_P2P
+     /* The routed experts run on peers — all K of a position issued together,
+      * so the cost is one round trip per layer and not per expert. The shared
+      * experts below, the routing above and the weighted sum stay here. */
+@@ -135,7 +136,7 @@ INKLING = [
+         free(lumi_saved);
+     }
+ #endif
+-"""),
++""", where="before"),
+     hook("        m->eusage = rt_counts_all();              /* alias: the bump sites stay as they are */\n",
+          """#ifdef LUMIBRI_P2P
+     {   /* dense layers hold no experts: without the mask their non-existent
+@@ -177,6 +178,8 @@ KIMI = [
      }
  #endif
  """),
@@ -55,7 +74,7 @@ index c209995..ca2281f 100755
      hook("""        experts_apply_union(m,li,nu,uid,pfirst,pcnt,poslist,wlist,z,LT,u,gate,up,hz,NULL,NULL);
  """, """#ifdef LUMIBRI_P2P
          if(lumi_layer_on(li)){
-@@ -264,10 +266,15 @@ QWEN36 = [
+@@ -264,10 +267,15 @@ QWEN36 = [
      atexit(lumi_report);
  #endif
  """),
@@ -75,7 +94,7 @@ index c209995..ca2281f 100755
  #endif
  """, where="before"),
  ]
-@@ -305,26 +312,21 @@ def olmoe_local_callback(src):
+@@ -305,26 +313,21 @@ def olmoe_local_callback(src):
      existing scratch and executes on the same engine thread. Exact anchors
      deliberately fail if upstream changes the kernel's ownership/shape.
      """
@@ -114,7 +133,7 @@ index c209995..ca2281f 100755
      callback = """#ifdef LUMIBRI_P2P
  #include "src/runtime/lumabri_q8_reference.h"
  typedef struct { Model *m; float *g, *u; } LmbOlmoeLocal;
-@@ -334,6 +336,7 @@ static int lmb_olmoe_local(void *opaque, int layer, int expert,
+@@ -334,6 +337,7 @@ static int lmb_olmoe_local(void *opaque, int layer, int expert,
      Model *m = ctx->m;
      if (D != m->c.hidden || layer < 0 || layer >= m->c.n_layers ||
          expert < 0 || expert >= m->c.n_experts) return -1;
@@ -122,7 +141,7 @@ index c209995..ca2281f 100755
      float *g = ctx->g, *u = ctx->u;
  """ + kernel + """    return 0;
  }
-@@ -342,9 +345,15 @@ static int lmb_olmoe_reference(void *opaque, int layer, int expert,
+@@ -342,9 +346,15 @@ static int lmb_olmoe_reference(void *opaque, int layer, int expert,
      LmbOlmoeLocal *ctx = opaque;
      Model *m = ctx->m;
      const char *idot = getenv("IDOT");
@@ -280,7 +299,7 @@ index 0000000..2371859
 +run_case "$T/line" "line: hello world 🦜" "$T/line.out"
 +echo "  ✓ prompt dialect and reset-before-generate"
 diff --git a/lumabri.c b/lumabri.c
-index 78bafd3..37a6343 100644
+index c09ffb2..b1270de 100644
 --- a/lumabri.c
 +++ b/lumabri.c
 @@ -3,6 +3,7 @@
@@ -424,7 +443,7 @@ index 78bafd3..37a6343 100644
  /* ---- serve codec client: UI is only a consumer of the shared reader ------ */
  #include "src/runtime/lumabri_reply_stream.h"
  /* Read a serve-codec reply: DATA frames (the generated text) until DONE. Bare
-@@ -4623,6 +4656,427 @@ static int cmd_chat(int argc, char **argv) {
+@@ -4625,6 +4658,427 @@ static int cmd_chat(int argc, char **argv) {
      return chat_failed;
  }
  
@@ -852,7 +871,7 @@ index 78bafd3..37a6343 100644
  /* ---- key: the operator's identity ---------------------------------------
   * Ed25519 keypair. The secret signs the swarm's ground truth and belongs
   * only on the machine that owns the model — ideally offline, since the
-@@ -5752,6 +6206,8 @@ int main(int argc, char **argv) {
+@@ -5755,6 +6209,8 @@ int main(int argc, char **argv) {
      if (argc >= 2 && !strcmp(argv[1], "serve")) return cmd_serve(argc - 2, argv + 2);
      if (argc == 2 && !strcmp(argv[1], "chat") && g_tty && isatty(0)) return cmd_home();
      if (argc >= 2 && !strcmp(argv[1], "chat")) return cmd_chat(argc - 2, argv + 2);
@@ -861,7 +880,7 @@ index 78bafd3..37a6343 100644
      /* Interactive entry points share one workspace. Explicit flags remain
       * available to scripts without inheriting an implicit sharing role. */
      if (argc == 1 && g_tty) return cmd_home();
-@@ -5776,6 +6232,7 @@ int main(int argc, char **argv) {
+@@ -5779,6 +6235,7 @@ int main(int argc, char **argv) {
          "  lumabri peer-key                                           print this machine's endpoint identity\n"
          "  lumabri serve --model DIR [--port 7300] [--join TRACKER]   share a model\n"
          "  lumabri chat  [--tracker HOST:7300] [--model NAME]         chat with it\n"
@@ -870,20 +889,76 @@ index 78bafd3..37a6343 100644
      return 2;
  }
 diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
-index 69a7f06..e80aeff 100644
+index a98d5bb..9258a4c 100644
 --- a/tools/prepare_cuda_segment.py
 +++ b/tools/prepare_cuda_segment.py
-@@ -148,8 +148,8 @@ def qwen36_chain(path):
+@@ -148,29 +148,38 @@ def qwen36_chain(path):
                  '#define LMB_CC_HI(n) (lmb_cc_hi < 0 ? (n) : lmb_cc_hi)\n')
      loops = re.compile(r"for \(int i = 0; i < (L|c->n_layers|m->c\.n_layers)( && ok)?; i\+\+\)")
      text, count = loops.subn(lambda m: "for (int i = LMB_CC_LO; i < LMB_CC_HI(%s)%s; i++)" % (m.group(1), m.group(2) or ""), text)
 -    if count != 47:
 -        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 47" % count)
-+    if count != 51:
-+        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 51" % count)
++    if count != 56:
++        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 56" % count)
      text = once(text, "for (int i = 0; ch->dm_fmt >= 100 && i < c->n_layers; i++)",
                  "for (int i = LMB_CC_LO; ch->dm_fmt >= 100 && i < LMB_CC_HI(c->n_layers); i++)")
      text = once(text, "    for (; i < m->c.n_layers; i++) {", "    for (; i < LMB_CC_HI(m->c.n_layers); i++) {")
+     for old, new in (
+             ("pend_fuse = ok && i + 1 < L && ", "pend_fuse = ok && i + 1 < LMB_CC_HI(L) && "),
+             ("if (ok && i + 1 < L) ok = cc_submit(0)", "if (ok && i + 1 < LMB_CC_HI(L)) ok = cc_submit(0)"),
+-            ("if (ok) ok = q36cc_combine(ch, m, L - 1, n, routed);", "if (ok) ok = q36cc_combine(ch, m, LMB_CC_HI(L) - 1, n, routed);"),
++            ("if (ok) ok = q36cc_combine(ch, m, L - 1, n, routed, 0, NULL, c->eps);",
++             "if (ok) ok = q36cc_combine(ch, m, LMB_CC_HI(L) - 1, n, routed, 0, NULL, c->eps);"),
+             # A Segment has no lm_head and no final norm.
+             ('    { int i = 0; Q36CC_TAKE(&ch->t_lm, qt_lmhead_tensor(&d_), "lm_head"); }',
+              '    if (lmb_cc_hi < 0) { int i = 0; Q36CC_TAKE(&ch->t_lm, qt_lmhead_tensor(&d_), "lm_head"); }'),
+             ("    memcpy(arena + ch->o_final, m->final_norm, D * sizeof(float));",
+              "    if (lmb_cc_hi < 0) memcpy(arena + ch->o_final, m->final_norm, D * sizeof(float));"),
+             ("        if (last) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));",
+-             "        if (last && nlogits) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));"),
+-            # The standalone engine rebuilds a lost device's recurrent state by
+-            # running the prompt again from its token ids. A Segment has no
+-            # token ids and no embedding: the loss is reported, never papered over.
+-            ("    g_cuda_chain = 0;\n    if (ch) { ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0; }\n",
+-             "    g_cuda_chain = 0;\n    if (ch) { ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0; }\n"
+-             "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")):
++             "        if (last && nlogits) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));")):
+         text = once(text, old, new)
++    recover_old = ("    g_cuda_chain = 0;\n    if (ch) { ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0; }\n")
++    recover_new = ("    g_cuda_chain = 0;\n    if (ch) {\n"
++                   "        q36cc_dm_flush_books(ch, m);\n"
++                   "        if (ch->device_profile) cc_select_qwen36_profile(0);\n"
++                   "        ch->device_profile = Q36_GPU_NONE;\n"
++                   "        ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0;\n"
++                   "    }\n")
++    # The standalone engine rebuilds a lost device's recurrent state by
++    # running the prompt again from its token ids. A Segment has no token ids
++    # and no embedding: the loss is reported, never papered over.
++    if recover_new in text:
++        text = once(text, recover_new, recover_new + "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")
++    elif recover_old in text:
++        text = once(text, recover_old, recover_old + "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")
+     # What the start line says is what was placed.
+     text = once(text, '"[chain] qwen36: %d layers on CUDA device %d (%d attention), lm_head too; %.1f MiB of parameters, "',
+                 '"[chain] qwen36: %d layers on CUDA device %d (%d attention)%s; %.1f MiB of parameters, "')
+@@ -602,10 +611,14 @@ def main():
+         return qwen36_chain(path)
+     lines = text.split("\n")
+     begin = next(i for i, line in enumerate(lines) if "int expert_is_int4 = 1, expert_mixed = 0;" in line)
+-    end = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
+-    block = lines[begin:end - 1]
+-    if block[-1].strip() or block[-2].strip() != "}":
++    q36c = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
++    close = q36c - 1
++    while close > begin and (not lines[close].strip() or lines[close].strip().startswith("#")
++                             or "q36_gq_settle" in lines[close]):
++        close -= 1
++    if lines[close].strip() != "}":
+         raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
++    block = lines[begin:close + 1]
+     block = "\n".join(block)
+     outside = "(l < lmb_gpu_lo || l >= lmb_gpu_hi)"
+     # A Segment loads its own layers only. The tier sizes one slot table for
 diff --git a/tools/prepare_gguf_adapters.py b/tools/prepare_gguf_adapters.py
 index 94be353..b4c8ef8 100644
 --- a/tools/prepare_gguf_adapters.py
@@ -917,18 +992,69 @@ index 94be353..b4c8ef8 100644
      s=replace_once(s,'    engine->model.embed = load_t(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden);',
                     '    engine->model.embed = load_t_gx(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden, NULL, &engine->model.gembed, 0);')
 diff --git a/tools/prepare_qwen38_gguf.py b/tools/prepare_qwen38_gguf.py
-index 53f16fe..cac078c 100644
+index 53f16fe..7b832fe 100644
 --- a/tools/prepare_qwen38_gguf.py
 +++ b/tools/prepare_qwen38_gguf.py
-@@ -86,14 +86,16 @@ def prepare(root):
+@@ -59,7 +59,12 @@ def prepare(root):
+         q38_gg_read(m,t,m->lmb_ple_data,0,t->nbytes);
+         m->resident_weight_bytes+=(uint64_t)t->nbytes;
+         m->ple_gg=t; m->ple_part_count=1;''')
+-    s=once(s,'        q38_gg_read(m,t,raw,row*rb,rb);','        memcpy(raw,m->lmb_ple_data+row*rb,(size_t)rb);')
++    row_anchor='        q38_gg_read(m,t,raw,row*rb,rb);'
++    if row_anchor in s:
++        s=once(s,row_anchor,'        memcpy(raw,m->lmb_ple_data+row*rb,(size_t)rb);')
++    batch_anchor='        q38_gg_read(m,t,raw,local*rb,nb);'
++    if batch_anchor in s:
++        s=once(s,batch_anchor,'        memcpy(raw,m->lmb_ple_data+local*rb,(size_t)nb);')
+     a=s.index('static void q38_load_ple(');b=s.index('\nstatic void q38_alloc_state(',a)
+     part=s[a:b];end=part.rfind('\n}')
+     part=part[:end]+'''
+@@ -72,9 +77,31 @@ def prepare(root):
+         m->resident_weight_bytes+=(uint64_t)t->nbytes;
+     }
+ '''+part[end:];s=s[:a]+part+s[b:]
+-    a=s.index('static void q38_ple_row(');b=s.index('\nstatic int64_t q38_hash_row(',a)
+-    part=s[a:b];start=part.index('    if(t->dtype==4){')
+-    part=part[:start]+'''    const uint8_t *bytes=m->lmb_ple_parts[p];
++    if 'static void q38_ple_rows(' in s:
++        a=s.index('static void q38_ple_rows(')
++        b=s.index('\nstatic void q38_ple_row(',a)
++        part=s[a:b]
++        start=part.index('    st_tensor *t=m->ple_parts[p];')
++        end=part.index('    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);',start)
++        end=part.index('\n',end)+1
++        part=part[:start]+'''    st_tensor *t=m->ple_parts[p];
++    const uint8_t *bytes=m->lmb_ple_parts[p];
++    Q38_NEED(bytes,"resident PLE table is unavailable");
++    int64_t at=local*c->ngram_head_dim;
++    int64_t n=(int64_t)count*c->ngram_head_dim;
++    if(t->dtype==4)for(int64_t d=0;d<n;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
++    else if(t->dtype==2)memcpy(out,bytes+at*4,(size_t)n*4);
++    else for(int64_t d=0;d<n;d++) {
++        uint16_t x;memcpy(&x,bytes+(at+d)*2,2);
++        out[d]=t->dtype==0?bf16_to_f32(x):f16_to_f32(x);
++    }
++    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);
++'''+part[end:]
++        s=s[:a]+part+s[b:]
++    else:
++        a=s.index('static void q38_ple_row(');b=s.index('\nstatic int64_t q38_hash_row(',a)
++        part=s[a:b];start=part.index('    if(t->dtype==4){')
++        part=part[:start]+'''    const uint8_t *bytes=m->lmb_ple_parts[p];
+     Q38_NEED(bytes,"resident PLE table is unavailable");
+     int64_t at=local*c->ngram_head_dim;
+     if(t->dtype==4)for(int d=0;d<c->ngram_head_dim;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
+@@ -85,15 +112,17 @@ def prepare(root):
+     }
  }
  ''';part=part.replace(' st_tensor *t=m->ple_parts[p]; const char *nm=m->ple_part_names[p];',' st_tensor *t=m->ple_parts[p];')
-     s=s[:a]+part+s[b:]
+-    s=s[:a]+part+s[b:]
 -    # Preparation-only temporary: never retain an unowned TLS buffer after an
 -    # engine has been unloaded, especially with a locked allocator.
 -    s=once(s,'''            static __thread uint8_t *raw; static __thread int64_t cap;
 -            if(cap<eb){free(raw);raw=(uint8_t*)malloc((size_t)eb);cap=raw?eb:0;if(!raw){fprintf(stderr,"OOM GGUF expert\\n");exit(1);}}''',
 -           '''            uint8_t *raw=(uint8_t*)malloc((size_t)eb);
++        s=s[:a]+part+s[b:]
 +    # Colibri v2.2 moved GGUF scratch into q38_scratch(); only rewrite the legacy
 +    # TLS buffer when an older engine source still carries it.
 +    tls_anchor = '''            static __thread uint8_t *raw; static __thread int64_t cap;
@@ -981,7 +1107,7 @@ index 087dc35..503fc4e 100644
      s=s[:start]+body+s[end:]
      start=s.index('static int xf_a32(Model *m) {')
 diff --git a/tools/prepare_v41_range.py b/tools/prepare_v41_range.py
-index 1baacd9..6c23cb6 100644
+index 1baacd9..1ac24cd 100644
 --- a/tools/prepare_v41_range.py
 +++ b/tools/prepare_v41_range.py
 @@ -20,8 +20,8 @@ def replace_once(text, before, after):
@@ -990,8 +1116,8 @@ index 1baacd9..6c23cb6 100644
      # functions in a future release. Deliberate revalidation is required.
 -    if hashlib.sha256(text.encode()).hexdigest() != '3dbc511047cc0fd40b09d8476d00bf6cdbef08f54ebd70cf4d10b24e10c833ff':
 -        raise ValueError('V4.1 range engine requires pinned Colibri 2.1.0')
-+    if hashlib.sha256(text.encode()).hexdigest() != 'c64697791a22b577435a77a951826bf72f6e7d33e01c2a9e097dc580893ff713':
-+        raise ValueError('V4.1 range engine requires pinned Colibri 2.2.0')
++    if hashlib.sha256(text.encode()).hexdigest() != '44c3642a3194aaebe491b4aa29af93ef2102f63776c0dc6229640c50a4e8c90b':
++        raise ValueError('V4.1 range engine requires pinned Colibri 2.3.0')
      text = replace_once(text, '#include "st.h"', '#include "v41_st.h"')
      text = replace_once(text, '    int fd_w, fd_s;\n    int64_t off_w, off_s, rows;',
                          '    int fd_w, fd_s;\n    uint8_t *resident_w, *resident_s;\n    size_t resident_w_bytes, resident_s_bytes;\n    int64_t resident_base_w, resident_base_s;\n    int64_t off_w, off_s, rows;')
