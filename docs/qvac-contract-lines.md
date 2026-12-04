@@ -28,6 +28,11 @@ lines are what this npm release targets.
   Edge stays on git `main`.
 - **`npm install` will not satisfy** candidate QVAC versions via
   `peerDependencies` — that is intentional.
+- `@qvac/sdk` and `@qvac/inference` 0.24 and later pin `zod` `4.6.5` exactly,
+  while the adapter requires patched `zod` `>=4.6.7`. npm then nests 4.6.5
+  copies under the SDK packages. The adapter works with those copies because
+  QVAC only calls `safeParse` on plugin schemas. For a single patched copy, add
+  `"overrides": { "zod": "4.6.7" }` to the application `package.json`.
 - Lumabri and Colibri `sourceRef` values track `main`. Their release tags
   may be older commits. `check:freshness` requires each release tag to be
   the pin or an ancestor of it.
