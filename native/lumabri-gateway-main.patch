@@ -889,20 +889,76 @@ index c09ffb2..b1270de 100644
      return 2;
  }
 diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
-index a98d5bb..b0f2346 100644
+index a98d5bb..9258a4c 100644
 --- a/tools/prepare_cuda_segment.py
 +++ b/tools/prepare_cuda_segment.py
-@@ -148,8 +148,8 @@ def qwen36_chain(path):
+@@ -148,29 +148,38 @@ def qwen36_chain(path):
                  '#define LMB_CC_HI(n) (lmb_cc_hi < 0 ? (n) : lmb_cc_hi)\n')
      loops = re.compile(r"for \(int i = 0; i < (L|c->n_layers|m->c\.n_layers)( && ok)?; i\+\+\)")
      text, count = loops.subn(lambda m: "for (int i = LMB_CC_LO; i < LMB_CC_HI(%s)%s; i++)" % (m.group(1), m.group(2) or ""), text)
 -    if count != 47:
 -        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 47" % count)
-+    if count != 51:
-+        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 51" % count)
++    if count != 56:
++        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 56" % count)
      text = once(text, "for (int i = 0; ch->dm_fmt >= 100 && i < c->n_layers; i++)",
                  "for (int i = LMB_CC_LO; ch->dm_fmt >= 100 && i < LMB_CC_HI(c->n_layers); i++)")
      text = once(text, "    for (; i < m->c.n_layers; i++) {", "    for (; i < LMB_CC_HI(m->c.n_layers); i++) {")
+     for old, new in (
+             ("pend_fuse = ok && i + 1 < L && ", "pend_fuse = ok && i + 1 < LMB_CC_HI(L) && "),
+             ("if (ok && i + 1 < L) ok = cc_submit(0)", "if (ok && i + 1 < LMB_CC_HI(L)) ok = cc_submit(0)"),
+-            ("if (ok) ok = q36cc_combine(ch, m, L - 1, n, routed);", "if (ok) ok = q36cc_combine(ch, m, LMB_CC_HI(L) - 1, n, routed);"),
++            ("if (ok) ok = q36cc_combine(ch, m, L - 1, n, routed, 0, NULL, c->eps);",
++             "if (ok) ok = q36cc_combine(ch, m, LMB_CC_HI(L) - 1, n, routed, 0, NULL, c->eps);"),
+             # A Segment has no lm_head and no final norm.
+             ('    { int i = 0; Q36CC_TAKE(&ch->t_lm, qt_lmhead_tensor(&d_), "lm_head"); }',
+              '    if (lmb_cc_hi < 0) { int i = 0; Q36CC_TAKE(&ch->t_lm, qt_lmhead_tensor(&d_), "lm_head"); }'),
+             ("    memcpy(arena + ch->o_final, m->final_norm, D * sizeof(float));",
+              "    if (lmb_cc_hi < 0) memcpy(arena + ch->o_final, m->final_norm, D * sizeof(float));"),
+             ("        if (last) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));",
+-             "        if (last && nlogits) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));"),
+-            # The standalone engine rebuilds a lost device's recurrent state by
+-            # running the prompt again from its token ids. A Segment has no
+-            # token ids and no embedding: the loss is reported, never papered over.
+-            ("    g_cuda_chain = 0;\n    if (ch) { ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0; }\n",
+-             "    g_cuda_chain = 0;\n    if (ch) { ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0; }\n"
+-             "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")):
++             "        if (last && nlogits) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));")):
+         text = once(text, old, new)
++    recover_old = ("    g_cuda_chain = 0;\n    if (ch) { ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0; }\n")
++    recover_new = ("    g_cuda_chain = 0;\n    if (ch) {\n"
++                   "        q36cc_dm_flush_books(ch, m);\n"
++                   "        if (ch->device_profile) cc_select_qwen36_profile(0);\n"
++                   "        ch->device_profile = Q36_GPU_NONE;\n"
++                   "        ch->failed = 1; ch->dn_where = Q36CC_HOST; ch->host_zero = 0; ch->snap_valid = 0;\n"
++                   "    }\n")
++    # The standalone engine rebuilds a lost device's recurrent state by
++    # running the prompt again from its token ids. A Segment has no token ids
++    # and no embedding: the loss is reported, never papered over.
++    if recover_new in text:
++        text = once(text, recover_new, recover_new + "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")
++    elif recover_old in text:
++        text = once(text, recover_old, recover_old + "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")
+     # What the start line says is what was placed.
+     text = once(text, '"[chain] qwen36: %d layers on CUDA device %d (%d attention), lm_head too; %.1f MiB of parameters, "',
+                 '"[chain] qwen36: %d layers on CUDA device %d (%d attention)%s; %.1f MiB of parameters, "')
+@@ -602,10 +611,14 @@ def main():
+         return qwen36_chain(path)
+     lines = text.split("\n")
+     begin = next(i for i, line in enumerate(lines) if "int expert_is_int4 = 1, expert_mixed = 0;" in line)
+-    end = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
+-    block = lines[begin:end - 1]
+-    if block[-1].strip() or block[-2].strip() != "}":
++    q36c = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
++    close = q36c - 1
++    while close > begin and (not lines[close].strip() or lines[close].strip().startswith("#")
++                             or "q36_gq_settle" in lines[close]):
++        close -= 1
++    if lines[close].strip() != "}":
+         raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
++    block = lines[begin:close + 1]
+     block = "\n".join(block)
+     outside = "(l < lmb_gpu_lo || l >= lmb_gpu_hi)"
+     # A Segment loads its own layers only. The tier sizes one slot table for
 diff --git a/tools/prepare_gguf_adapters.py b/tools/prepare_gguf_adapters.py
 index 94be353..b4c8ef8 100644
 --- a/tools/prepare_gguf_adapters.py
