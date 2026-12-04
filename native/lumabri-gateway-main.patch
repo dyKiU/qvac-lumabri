@@ -43,10 +43,29 @@ index 7db5a97..2cfc283 100644
          ('    if (!result)\n'
           '        memset(outputs, 0, (size_t)batch * d * sizeof(*outputs));\n'
 diff --git a/engine_patches/make_patches.py b/engine_patches/make_patches.py
-index c209995..ca2281f 100755
+index c209995..0042d88 100755
 --- a/engine_patches/make_patches.py
 +++ b/engine_patches/make_patches.py
-@@ -177,6 +177,8 @@ KIMI = [
+@@ -115,7 +115,8 @@ COLIBRI = [
+ INKLING = [
+     hook("static float sigmoidf(float x) { return 1.f / (1.f + expf(-x)); }\n",
+          INCLUDE, where="before"),
+-    hook("        m->euse += keff[s];\n    }\n", """#ifdef LUMIBRI_P2P
++    # Colibri v2.3 batches TOPP across tokens and folds euse into keff_sum.
++    hook("    m->ereq += (int64_t)S * K;\n    m->euse += keff_sum;\n", """#ifdef LUMIBRI_P2P
+     /* The routed experts run on peers — all K of a position issued together,
+      * so the cost is one round trip per layer and not per expert. The shared
+      * experts below, the routing above and the weighted sum stay here. */
+@@ -135,7 +136,7 @@ INKLING = [
+         free(lumi_saved);
+     }
+ #endif
+-"""),
++""", where="before"),
+     hook("        m->eusage = rt_counts_all();              /* alias: the bump sites stay as they are */\n",
+          """#ifdef LUMIBRI_P2P
+     {   /* dense layers hold no experts: without the mask their non-existent
+@@ -177,6 +178,8 @@ KIMI = [
      }
  #endif
  """),
@@ -55,7 +74,7 @@ index c209995..ca2281f 100755
      hook("""        experts_apply_union(m,li,nu,uid,pfirst,pcnt,poslist,wlist,z,LT,u,gate,up,hz,NULL,NULL);
  """, """#ifdef LUMIBRI_P2P
          if(lumi_layer_on(li)){
-@@ -264,10 +266,15 @@ QWEN36 = [
+@@ -264,10 +267,15 @@ QWEN36 = [
      atexit(lumi_report);
  #endif
  """),
@@ -75,7 +94,7 @@ index c209995..ca2281f 100755
  #endif
  """, where="before"),
  ]
-@@ -305,26 +312,21 @@ def olmoe_local_callback(src):
+@@ -305,26 +313,21 @@ def olmoe_local_callback(src):
      existing scratch and executes on the same engine thread. Exact anchors
      deliberately fail if upstream changes the kernel's ownership/shape.
      """
@@ -114,7 +133,7 @@ index c209995..ca2281f 100755
      callback = """#ifdef LUMIBRI_P2P
  #include "src/runtime/lumabri_q8_reference.h"
  typedef struct { Model *m; float *g, *u; } LmbOlmoeLocal;
-@@ -334,6 +336,7 @@ static int lmb_olmoe_local(void *opaque, int layer, int expert,
+@@ -334,6 +337,7 @@ static int lmb_olmoe_local(void *opaque, int layer, int expert,
      Model *m = ctx->m;
      if (D != m->c.hidden || layer < 0 || layer >= m->c.n_layers ||
          expert < 0 || expert >= m->c.n_experts) return -1;
@@ -122,7 +141,7 @@ index c209995..ca2281f 100755
      float *g = ctx->g, *u = ctx->u;
  """ + kernel + """    return 0;
  }
-@@ -342,9 +345,15 @@ static int lmb_olmoe_reference(void *opaque, int layer, int expert,
+@@ -342,9 +346,15 @@ static int lmb_olmoe_reference(void *opaque, int layer, int expert,
      LmbOlmoeLocal *ctx = opaque;
      Model *m = ctx->m;
      const char *idot = getenv("IDOT");
@@ -280,7 +299,7 @@ index 0000000..2371859
 +run_case "$T/line" "line: hello world 🦜" "$T/line.out"
 +echo "  ✓ prompt dialect and reset-before-generate"
 diff --git a/lumabri.c b/lumabri.c
-index 78bafd3..37a6343 100644
+index c09ffb2..b1270de 100644
 --- a/lumabri.c
 +++ b/lumabri.c
 @@ -3,6 +3,7 @@
@@ -424,7 +443,7 @@ index 78bafd3..37a6343 100644
  /* ---- serve codec client: UI is only a consumer of the shared reader ------ */
  #include "src/runtime/lumabri_reply_stream.h"
  /* Read a serve-codec reply: DATA frames (the generated text) until DONE. Bare
-@@ -4623,6 +4656,427 @@ static int cmd_chat(int argc, char **argv) {
+@@ -4625,6 +4658,427 @@ static int cmd_chat(int argc, char **argv) {
      return chat_failed;
  }
  
@@ -852,7 +871,7 @@ index 78bafd3..37a6343 100644
  /* ---- key: the operator's identity ---------------------------------------
   * Ed25519 keypair. The secret signs the swarm's ground truth and belongs
   * only on the machine that owns the model — ideally offline, since the
-@@ -5752,6 +6206,8 @@ int main(int argc, char **argv) {
+@@ -5755,6 +6209,8 @@ int main(int argc, char **argv) {
      if (argc >= 2 && !strcmp(argv[1], "serve")) return cmd_serve(argc - 2, argv + 2);
      if (argc == 2 && !strcmp(argv[1], "chat") && g_tty && isatty(0)) return cmd_home();
      if (argc >= 2 && !strcmp(argv[1], "chat")) return cmd_chat(argc - 2, argv + 2);
@@ -861,7 +880,7 @@ index 78bafd3..37a6343 100644
      /* Interactive entry points share one workspace. Explicit flags remain
       * available to scripts without inheriting an implicit sharing role. */
      if (argc == 1 && g_tty) return cmd_home();
-@@ -5776,6 +6232,7 @@ int main(int argc, char **argv) {
+@@ -5779,6 +6235,7 @@ int main(int argc, char **argv) {
          "  lumabri peer-key                                           print this machine's endpoint identity\n"
          "  lumabri serve --model DIR [--port 7300] [--join TRACKER]   share a model\n"
          "  lumabri chat  [--tracker HOST:7300] [--model NAME]         chat with it\n"
@@ -870,7 +889,7 @@ index 78bafd3..37a6343 100644
      return 2;
  }
 diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
-index 69a7f06..e80aeff 100644
+index a98d5bb..b0f2346 100644
 --- a/tools/prepare_cuda_segment.py
 +++ b/tools/prepare_cuda_segment.py
 @@ -148,8 +148,8 @@ def qwen36_chain(path):
