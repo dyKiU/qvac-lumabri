@@ -888,6 +888,19 @@ index c09ffb2..b1270de 100644
          "  lumabri key   [--out NAME]                                 operator keypair\n");
      return 2;
  }
+diff --git a/planner_adapters/qwen38_gguf.h b/planner_adapters/qwen38_gguf.h
+index c6b8dec..1736a7f 100644
+--- a/planner_adapters/qwen38_gguf.h
++++ b/planner_adapters/qwen38_gguf.h
+@@ -1,7 +1,7 @@
+ #ifndef LMB_PLAN_QWEN38_GGUF_H
+ #define LMB_PLAN_QWEN38_GGUF_H
+ #include "gguf_inventory.h"
+-#define LMB_Q38_HEAD_PENDING_ROWS 6u /* the engine's Q38_SPEC_ROWS; tools/prepare_qwen38_mtp.py checks it */
++#define LMB_Q38_HEAD_PENDING_ROWS 8u /* the engine's Q38_SPEC_ROWS; tools/prepare_qwen38_mtp.py checks it */
+ typedef struct {
+     uint32_t layers,h,vocab,context,eos,hc,rank,qh,kv,hd,rot,ih,id,budget,ratio;
+     uint32_t experts,topk,inter,shared,kh,vh,kd,vd,conv,cd,ple,nd,nh,pd,pc;
 diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
 index a98d5bb..9258a4c 100644
 --- a/tools/prepare_cuda_segment.py
@@ -992,10 +1005,39 @@ index 94be353..b4c8ef8 100644
      s=replace_once(s,'    engine->model.embed = load_t(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden);',
                     '    engine->model.embed = load_t_gx(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden, NULL, &engine->model.gembed, 0);')
 diff --git a/tools/prepare_qwen38_gguf.py b/tools/prepare_qwen38_gguf.py
-index 53f16fe..7b832fe 100644
+index 53f16fe..b0b821f 100644
 --- a/tools/prepare_qwen38_gguf.py
 +++ b/tools/prepare_qwen38_gguf.py
-@@ -59,7 +59,12 @@ def prepare(root):
+@@ -4,10 +4,26 @@ import re
+ from prepare_qwen_variants import once
+ 
+ 
++def strip_q38_global_state(s):
++    legacy = ('static gguf_ctx g_q38gg, g_q38gg_mtp;\n'
++              'static int g_q38_gguf, g_q38_a_direct, g_q38_dn_tiled;\n'
++              'static int g_q38_gg_mtp_layer=-1;')
++    replacement = '/* GGUF ownership is per Model, including the arithmetic mode. */'
++    if legacy in s:
++        return once(s, legacy, replacement)
++    head = ('static gguf_ctx g_q38gg, g_q38gg_mtp;\n'
++            'static int g_q38_gguf, g_q38_a_direct, g_q38_dn_tiled;\n')
++    mtp_line = re.compile(r'^static int g_q38_gg_mtp_layer=-1;[^\n]*\n', re.MULTILINE)
++    if head not in s or mtp_line.search(s) is None:
++        raise RuntimeError('qwen38 GGUF global anchor changed')
++    # Colibri v2.4 keeps mmproj globals between the main GGUF block and MTP layer.
++    s = once(s, head, replacement + '\n')
++    return mtp_line.sub('', s, count=1)
++
++
+ def prepare(root):
+     root=Path(root);path=root/'qwen38_core.h';s=path.read_text()
+-    s=once(s,'static gguf_ctx g_q38gg, g_q38gg_mtp;\nstatic int g_q38_gguf, g_q38_a_direct, g_q38_dn_tiled;\nstatic int g_q38_gg_mtp_layer=-1;',
+-           '/* GGUF ownership is per Model, including the arithmetic mode. */')
++    s=strip_q38_global_state(s)
+     s=once(s,'    Cfg c;\n    shards S;','''    Cfg c;
+     shards S;
+     gguf_ctx lmb_gg, lmb_gg_mtp;
+@@ -59,7 +75,12 @@ def prepare(root):
          q38_gg_read(m,t,m->lmb_ple_data,0,t->nbytes);
          m->resident_weight_bytes+=(uint64_t)t->nbytes;
          m->ple_gg=t; m->ple_part_count=1;''')
@@ -1009,7 +1051,7 @@ index 53f16fe..7b832fe 100644
      a=s.index('static void q38_load_ple(');b=s.index('\nstatic void q38_alloc_state(',a)
      part=s[a:b];end=part.rfind('\n}')
      part=part[:end]+'''
-@@ -72,9 +77,31 @@ def prepare(root):
+@@ -72,9 +93,31 @@ def prepare(root):
          m->resident_weight_bytes+=(uint64_t)t->nbytes;
      }
  '''+part[end:];s=s[:a]+part+s[b:]
@@ -1044,7 +1086,7 @@ index 53f16fe..7b832fe 100644
      Q38_NEED(bytes,"resident PLE table is unavailable");
      int64_t at=local*c->ngram_head_dim;
      if(t->dtype==4)for(int d=0;d<c->ngram_head_dim;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
-@@ -85,15 +112,17 @@ def prepare(root):
+@@ -85,15 +128,17 @@ def prepare(root):
      }
  }
  ''';part=part.replace(' st_tensor *t=m->ple_parts[p]; const char *nm=m->ple_part_names[p];',' st_tensor *t=m->ple_parts[p];')
@@ -1071,7 +1113,7 @@ index 53f16fe..7b832fe 100644
             '''    free(m->ple_history); free(m->PLE_conv_state); free(m->c.is_attn); st_destroy(&m->S);
      if(m->ehit){for(int i=0;i<rows;i++)free(m->ehit[i]);free(m->ehit);}
 diff --git a/tools/prepare_qwen38_mtp.py b/tools/prepare_qwen38_mtp.py
-index 09e6a96..823ec4c 100644
+index 09e6a96..94da897 100644
 --- a/tools/prepare_qwen38_mtp.py
 +++ b/tools/prepare_qwen38_mtp.py
 @@ -23,6 +23,7 @@ UPSTREAM_LOADER = '''    snprintf(nm,sizeof nm,"%s.pre_fc_norm_embedding.weight"
@@ -1091,6 +1133,19 @@ index 09e6a96..823ec4c 100644
  '''
  OPEN_FLAG = 'UINT64_C(0x4c4d424d54504844)'  # "LMBMTPHD", LMB_EDGE_OPEN_DRAFT_HEAD
  
+@@ -41,7 +44,11 @@ def prepare(root):
+         if core.count(text) != 1:
+             raise RuntimeError('Qwen3.8 MTP ' + name + ' changed upstream; review engine_patches/qwen38_draft_head.h')
+     # planner_adapters/qwen38_gguf.h prices this many pending rows per conversation.
+-    if core.count('#define Q38_SPEC_ROWS 6\n') != 1:
++    for rows in (8, 6):
++        spec_rows = f'#define Q38_SPEC_ROWS {rows}\n'
++        if core.count(spec_rows) == 1:
++            break
++    else:
+         raise RuntimeError('Qwen3.8 Q38_SPEC_ROWS changed upstream; update LMB_Q38_HEAD_PENDING_ROWS')
+     for needed in ('static void q38_mtp_feed(Model *m,const int *ids,int S,int pos_base,const float *streams) {',
+                    'static int q38_mtp_draft(Model *m,int tok,int pos,float *hidden) {',
 diff --git a/tools/prepare_qwen_gguf.py b/tools/prepare_qwen_gguf.py
 index 087dc35..503fc4e 100644
 --- a/tools/prepare_qwen_gguf.py
