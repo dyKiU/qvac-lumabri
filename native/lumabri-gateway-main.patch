@@ -1005,10 +1005,10 @@ index 94be353..b4c8ef8 100644
      s=replace_once(s,'    engine->model.embed = load_t(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden);',
                     '    engine->model.embed = load_t_gx(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden, NULL, &engine->model.gembed, 0);')
 diff --git a/tools/prepare_qwen38_gguf.py b/tools/prepare_qwen38_gguf.py
-index 53f16fe..0b2a5b1 100644
+index 53f16fe..b0b821f 100644
 --- a/tools/prepare_qwen38_gguf.py
 +++ b/tools/prepare_qwen38_gguf.py
-@@ -4,18 +4,39 @@ import re
+@@ -4,10 +4,26 @@ import re
  from prepare_qwen_variants import once
  
  
@@ -1019,18 +1019,14 @@ index 53f16fe..0b2a5b1 100644
 +    replacement = '/* GGUF ownership is per Model, including the arithmetic mode. */'
 +    if legacy in s:
 +        return once(s, legacy, replacement)
-+    match = re.search(
-+        r'static gguf_ctx g_q38gg, g_q38gg_mtp;\n'
-+        r'static int g_q38_gguf, g_q38_a_direct, g_q38_dn_tiled;\n'
-+        r'(?:/\*.*?\*/\n)?'
-+        r'(?:static gguf_ctx g_q38mm;\n'
-+        r'static int g_q38mm_open;\n)?'
-+        r'static int g_q38_gg_mtp_layer=-1;[^\n]*\n',
-+        s,
-+        re.DOTALL)
-+    if not match:
++    head = ('static gguf_ctx g_q38gg, g_q38gg_mtp;\n'
++            'static int g_q38_gguf, g_q38_a_direct, g_q38_dn_tiled;\n')
++    mtp_line = re.compile(r'^static int g_q38_gg_mtp_layer=-1;[^\n]*\n', re.MULTILINE)
++    if head not in s or mtp_line.search(s) is None:
 +        raise RuntimeError('qwen38 GGUF global anchor changed')
-+    return s[:match.start()] + replacement + '\n' + s[match.end():]
++    # Colibri v2.4 keeps mmproj globals between the main GGUF block and MTP layer.
++    s = once(s, head, replacement + '\n')
++    return mtp_line.sub('', s, count=1)
 +
 +
  def prepare(root):
@@ -1040,20 +1036,8 @@ index 53f16fe..0b2a5b1 100644
 +    s=strip_q38_global_state(s)
      s=once(s,'    Cfg c;\n    shards S;','''    Cfg c;
      shards S;
--    gguf_ctx lmb_gg, lmb_gg_mtp;
--    int lmb_gguf, lmb_mtp_layer;
-+    gguf_ctx lmb_gg, lmb_gg_mtp, lmb_mm;
-+    int lmb_gguf, lmb_mtp_layer, lmb_mm_open;
-     uint8_t *lmb_ple_data, *lmb_ple_parts[Q38_MAX_PLE_PARTS];''')
-     replacements={'g_q38gg':'m->lmb_gg','g_q38gg_mtp':'m->lmb_gg_mtp',
-                   'g_q38_gguf':'m->lmb_gguf','g_q38_a_direct':'m->lmb_gguf',
--                  'g_q38_dn_tiled':'m->lmb_gguf','g_q38_gg_mtp_layer':'m->lmb_mtp_layer'}
-+                  'g_q38_dn_tiled':'m->lmb_gguf','g_q38_gg_mtp_layer':'m->lmb_mtp_layer',
-+                  'g_q38mm':'m->lmb_mm','g_q38mm_open':'m->lmb_mm_open'}
-     for old,new in replacements.items():s=re.sub(r'\b'+old+r'\b',new,s)
-     # Carry the owning model through the metadata and read helpers. A global
-     # context switch would serialize unrelated models and break OpenMP reads.
-@@ -59,7 +80,12 @@ def prepare(root):
+     gguf_ctx lmb_gg, lmb_gg_mtp;
+@@ -59,7 +75,12 @@ def prepare(root):
          q38_gg_read(m,t,m->lmb_ple_data,0,t->nbytes);
          m->resident_weight_bytes+=(uint64_t)t->nbytes;
          m->ple_gg=t; m->ple_part_count=1;''')
@@ -1067,7 +1051,7 @@ index 53f16fe..0b2a5b1 100644
      a=s.index('static void q38_load_ple(');b=s.index('\nstatic void q38_alloc_state(',a)
      part=s[a:b];end=part.rfind('\n}')
      part=part[:end]+'''
-@@ -72,9 +98,31 @@ def prepare(root):
+@@ -72,9 +93,31 @@ def prepare(root):
          m->resident_weight_bytes+=(uint64_t)t->nbytes;
      }
  '''+part[end:];s=s[:a]+part+s[b:]
@@ -1102,7 +1086,7 @@ index 53f16fe..0b2a5b1 100644
      Q38_NEED(bytes,"resident PLE table is unavailable");
      int64_t at=local*c->ngram_head_dim;
      if(t->dtype==4)for(int d=0;d<c->ngram_head_dim;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
-@@ -85,20 +133,22 @@ def prepare(root):
+@@ -85,15 +128,17 @@ def prepare(root):
      }
  }
  ''';part=part.replace(' st_tensor *t=m->ple_parts[p]; const char *nm=m->ple_part_names[p];',' st_tensor *t=m->ple_parts[p];')
@@ -1128,12 +1112,6 @@ index 53f16fe..0b2a5b1 100644
      s=once(s,'    free(m->ple_history); free(m->PLE_conv_state); free(m->c.is_attn); st_destroy(&m->S);',
             '''    free(m->ple_history); free(m->PLE_conv_state); free(m->c.is_attn); st_destroy(&m->S);
      if(m->ehit){for(int i=0;i<rows;i++)free(m->ehit[i]);free(m->ehit);}
-     free(m->lmb_ple_data);for(int i=0;i<Q38_MAX_PLE_PARTS;i++)free(m->lmb_ple_parts[i]);
--    gguf_close(&m->lmb_gg);gguf_close(&m->lmb_gg_mtp);''')
-+    gguf_close(&m->lmb_gg);gguf_close(&m->lmb_gg_mtp);gguf_close(&m->lmb_mm);''')
-     path.write_text(s)
-     path=root/'qwen38.c';s=path.read_text()
-     a=s.index('#endif /* !QWEN38_NO_MAIN || QWEN38_TEST_SERVE */')
 diff --git a/tools/prepare_qwen38_mtp.py b/tools/prepare_qwen38_mtp.py
 index 09e6a96..94da897 100644
 --- a/tools/prepare_qwen38_mtp.py
