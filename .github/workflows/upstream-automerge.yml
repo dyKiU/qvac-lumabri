@@ -28,6 +28,7 @@ jobs:
     if: >
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'cursor/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -36,9 +37,10 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          branch="${{ github.event.workflow_run.head_branch }}"
+          branch="$HEAD_BRANCH"
           number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base main \
             --state open --json number --jq '.[0].number // empty')
           if [ -z "$number" ]; then
