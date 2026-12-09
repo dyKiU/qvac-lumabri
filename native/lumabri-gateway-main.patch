@@ -972,6 +972,21 @@ index a98d5bb..9258a4c 100644
      block = "\n".join(block)
      outside = "(l < lmb_gpu_lo || l >= lmb_gpu_hi)"
      # A Segment loads its own layers only. The tier sizes one slot table for
+diff --git a/tools/prepare_engine_source.py b/tools/prepare_engine_source.py
+index cab7aae..3ab0250 100644
+--- a/tools/prepare_engine_source.py
++++ b/tools/prepare_engine_source.py
+@@ -18,8 +18,8 @@ import tempfile
+ # a copy of the engine's sources at named anchors; another release moves them,
+ # and the build then stops deep inside a patch with a message nobody can act
+ # on. --check-version stops first and says which release to use.
+-SUPPORTED_VERSION = "2.1.0"
+-SUPPORTED_COMMIT = "704a3f68184b78367a04cb5526e428dc2f90f05b"
++SUPPORTED_VERSION = "2.4.0"
++SUPPORTED_COMMIT = "3f367b9bd0b426db1856948c0df94219e1b1a0b7"
+ SUPPORTED_GET = (f"git clone --branch v{SUPPORTED_VERSION} https://github.com/JustVugg/colibri.git")
+ 
+ SOURCE_SUFFIXES = {".c", ".h", ".cc", ".hh", ".cpp", ".hpp", ".cxx", ".hxx",
 diff --git a/tools/prepare_gguf_adapters.py b/tools/prepare_gguf_adapters.py
 index 94be353..b4c8ef8 100644
 --- a/tools/prepare_gguf_adapters.py

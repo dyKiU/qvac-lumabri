@@ -126,7 +126,7 @@
       "lumabri": {
         "releaseBase": "v0.9.0",
         "baseline": "post-v0.8.0",
-        "sourceRef": "410bad781c4ca7e50aec940c87e96313ceef53c3",
+        "sourceRef": "80bf0e33245751bdd10c70490ef6dce609054d64",
         "gatewayPatch": "native/lumabri-gateway-main.patch"
       },
       "colibri": {
