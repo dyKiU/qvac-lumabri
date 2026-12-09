@@ -136,7 +136,7 @@ test('upstream-automerge workflow rejects PR-body tokens and labels autofix PRs 
     'upstream-automerge.yml must not read or accept PR-body tokens'
   )
   assert.equal(
-    workflow.includes('api.cursor.com'),
+    /\bcurl\b/.test(workflow) || /\b(mergeToken|handoffToken|CURSOR_API_KEY)\b/.test(workflow),
     false,
     'upstream-automerge.yml must not auto-merge autofix PRs via Cursor API token matching'
   )
