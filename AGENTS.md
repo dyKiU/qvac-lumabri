@@ -50,5 +50,9 @@ When Lumabri `main` moves and `native/lumabri-gateway-main.patch` fails to apply
 - Do not change `CURSOR_API_KEY` values or billing settings in the repo.
 - To verify workflows without a failed canary: use **workflow_dispatch** on
   **Upstream autofix** with `force_launch` (see workflow header comments).
-- Auto-merge is gated on Cursor API agent metadata; see
-  `.github/workflows/upstream-automerge.yml`.
+- Never place handoff tokens, secrets, or raw Cursor API responses in PR
+  descriptions, comments, commit messages, or workflow logs.
+- Automatic merge is disabled for autofix PRs: `.github/workflows/upstream-automerge.yml`
+  skips autofix PRs, applies the `autofix:needs-human` label, and requires
+  manual review and merge. Pin-refresh PRs (`cursor/upstream-pins-*`) remain
+  eligible for auto-merge.

@@ -14,7 +14,8 @@ name: Upstream autofix
 #
 # End-to-end path after a real upstream failure (no extra agent launches required to read):
 #   Upstream compatibility (fail on main, Lumabri or QVAC canary) → this workflow → agent PR
-#   → Upstream compatibility (pass on the PR) → Auto-merge (CURSOR_API_KEY + token metadata).
+#   → Upstream compatibility (pass on the PR) → manual review and merge
+#   (autofix PRs are labeled autofix:needs-human and are not auto-merged).
 # Pin-only drift is Upstream pin refresh, not this workflow.
 # See docs/lumabri-gateway-patch.md § Autofix automation.
 # Agent model: CURSOR_AGENT_MODEL → POST /v1/agents body `model.id` (see Cursor Cloud Agents API docs).
@@ -170,7 +171,9 @@ jobs:
           FORCE_LAUNCH: ${{ inputs.force_launch }}
         run: |
           set -euo pipefail
-          merge_token=$(openssl rand -hex 32)
+          trap 'rm -f agent-request.json failed-log.txt' EXIT
+          handoff_token=$(openssl rand -hex 32)
+          echo "::add-mask::${handoff_token}"
           if [ "$FORCE_LAUNCH" = true ] && [ -z "$UPSTREAM_RUN_ID" ]; then
             prompt=$(
               cat <<EOF
@@ -184,7 +187,7 @@ jobs:
             jq -n \
               --arg text "$prompt" \
               --arg url "$REPO_URL" \
-              --arg merge_token "$merge_token" \
+              --arg handoff_token "$handoff_token" \
               --arg model "$CURSOR_AGENT_MODEL" \
               '{
                 name: "Upstream autofix manual test",
@@ -194,7 +197,7 @@ jobs:
                 autoCreatePR: false,
                 metadata: {
                   trigger: "upstream-autofix-manual",
-                  mergeToken: $merge_token
+                  handoffToken: $handoff_token
                 }
               }' > agent-request.json
           else
@@ -214,9 +217,9 @@ jobs:
           - Create a new branch off main using this run's assigned cursor/<topic>-<suffix> name. Do not reuse a previous run's branch.
           - Change only contracts.json, README.md, and native/lumabri-gateway-main.patch.
           - PR title must start with "Refresh upstream compatibility".
-          - PR description must include these exact markers on their own lines:
+          - PR description must include this exact marker on its own line:
             <!-- upstream-autofix -->
-            <!-- upstream-autofix-token:${merge_token} -->
+          - Do not include any handoff token, secret, or raw API response in the PR description, comments, or commit messages.
 
           Error excerpt from the failed canary (last 40 lines):
 
@@ -228,7 +231,7 @@ jobs:
               --arg url "$REPO_URL" \
               --arg run_id "$UPSTREAM_RUN_ID" \
               --arg run_url "$RUN_URL" \
-              --arg merge_token "$merge_token" \
+              --arg handoff_token "$handoff_token" \
               --arg model "$CURSOR_AGENT_MODEL" \
               '{
                 name: "Upstream compat autofix",
@@ -240,21 +243,28 @@ jobs:
                   trigger: "upstream-autofix",
                   workflowRunId: $run_id,
                   workflowRunUrl: $run_url,
-                  mergeToken: $merge_token
+                  handoffToken: $handoff_token
                 }
               }' > agent-request.json
           fi
           response=$(
-            curl --fail-with-body -sS -u "${CURSOR_API_KEY}:" \
+            curl --fail -sS -u "${CURSOR_API_KEY}:" \
               -H 'Content-Type: application/json' \
               -d @agent-request.json \
               https://api.cursor.com/v1/agents
           )
-          echo "$response" | jq .
-          agent_id=$(echo "$response" | jq -r '.agent.id // empty')
-          run_id=$(echo "$response" | jq -r '.run.id // empty')
+          agent_id=$(printf '%s' "$response" | jq -r '.agent.id // empty')
+          run_id=$(printf '%s' "$response" | jq -r '.run.id // empty')
+          status=$(printf '%s' "$response" | jq -r '.run.status // .agent.status // .status // "unknown"')
+          agent_url=$(printf '%s' "$response" | jq -r '.agent.url // .run.url // .url // empty')
           if [ -z "$agent_id" ] || [ -z "$run_id" ]; then
             echo "Cursor API response did not include agent/run ids" >&2
             exit 1
           fi
-          echo "Launched agent ${agent_id} (run ${run_id})"
+          jq -n \
+            --arg agent_id "$agent_id" \
+            --arg run_id "$run_id" \
+            --arg status "$status" \
+            --arg url "$agent_url" \
+            '{agentId: $agent_id, runId: $run_id, status: $status} + (if $url != "" then {url: $url} else {} end)'
+          echo "Launched agent ${agent_id} (run ${run_id}, status ${status})"
