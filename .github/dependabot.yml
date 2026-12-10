@@ -2,9 +2,9 @@ version: 2
 updates:
   # @qvac/* versions are contract pins (peer range plus primary devDependencies).
   # dev-next tracks npm latest through check:freshness, not Dependabot.
-  # Zod's tested pin must match contracts.json runtime.zod.tested, so routine
-  # version bumps are ignored. A security advisory can still open a pull request;
-  # that pull request has to move the tested pin in the same change.
+  # Zod majors are ignored because the peer range is <5. Minor and patch updates
+  # are allowed so security fixes reach the tested pin; check:contracts fails
+  # until the pull request also moves contracts.json runtime.zod.tested.
   # TypeScript and @types/node stay on the current major: CI tests Node 20 and 22,
   # and the TypeScript pin is 5.9.x.
   - package-ecosystem: npm
@@ -20,8 +20,6 @@ updates:
       - dependency-name: zod
         update-types:
           - version-update:semver-major
-          - version-update:semver-minor
-          - version-update:semver-patch
       - dependency-name: typescript
         update-types:
           - version-update:semver-major

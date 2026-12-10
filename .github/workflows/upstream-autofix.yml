@@ -61,21 +61,34 @@ jobs:
         id: upstream
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          EVENT_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          FORCE_LAUNCH: ${{ inputs.force_launch }}
+          INPUT_RUN_ID: ${{ inputs.upstream_run_id }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = workflow_run ]; then
-            echo "run_id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
-            echo "run_url=${{ github.event.workflow_run.html_url }}" >> "$GITHUB_OUTPUT"
-            echo "conclusion=${{ github.event.workflow_run.conclusion }}" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            {
+              echo "run_id=$EVENT_RUN_ID"
+              echo "run_url=$EVENT_RUN_URL"
+              echo "conclusion=$EVENT_RUN_CONCLUSION"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "${{ inputs.force_launch }}" = true ]; then
-            echo "run_id=" >> "$GITHUB_OUTPUT"
-            echo "run_url=(manual force_launch — no upstream run)" >> "$GITHUB_OUTPUT"
-            echo "conclusion=skipped" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE_LAUNCH" = true ]; then
+            {
+              echo "run_id="
+              echo "run_url=(manual force_launch — no upstream run)"
+              echo "conclusion=skipped"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          run_id="${{ inputs.upstream_run_id }}"
+          run_id="$INPUT_RUN_ID"
+          if [ -n "$run_id" ] && ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::upstream_run_id must be a numeric workflow run ID."
+            exit 1
+          fi
           if [ -z "$run_id" ]; then
             run_id=$(gh run list --repo "$GITHUB_REPOSITORY" \
               --workflow upstream.yml --branch main --limit 30 \
@@ -92,9 +105,11 @@ jobs:
             echo "::error::Run ${run_id} conclusion is ${conclusion}, not failure. Set force_launch=true to override."
             exit 1
           fi
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "run_url=$run_url" >> "$GITHUB_OUTPUT"
-          echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
+          {
+            echo "run_id=$run_id"
+            echo "run_url=$run_url"
+            echo "conclusion=$conclusion"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Require CURSOR_API_KEY
         id: key
@@ -106,7 +121,7 @@ jobs:
             exit 0
           fi
           echo "present=false" >> "$GITHUB_OUTPUT"
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             echo "::error::CURSOR_API_KEY is not configured on this repository."
             exit 1
           fi
@@ -142,6 +157,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ steps.upstream.outputs.run_id }}
+          RUN_URL: ${{ steps.upstream.outputs.run_url }}
         run: |
           set -euo pipefail
           if [ -z "$RUN_ID" ]; then
@@ -157,7 +173,7 @@ jobs:
             | tail -n 40 > failed-log.txt
           {
             echo "failed_jobs=$failed_jobs"
-            echo "run_url=${{ steps.upstream.outputs.run_url }}"
+            echo "run_url=$RUN_URL"
           } >> "$GITHUB_OUTPUT"
 
       - name: Launch Cursor Cloud Agent
