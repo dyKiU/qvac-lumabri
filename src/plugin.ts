@@ -98,6 +98,17 @@ const statusResponseSchema = z
 type LoadConfig = z.output<typeof loadConfigSchema>
 type CompletionRequest = z.output<typeof completionRequestSchema>
 type CompletionResponse = z.output<typeof completionResponseSchema>
+type ModelRequest = z.output<typeof modelRequestSchema>
+type CancelRequest = z.output<typeof cancelRequestSchema>
+type CancelResponse = z.output<typeof cancelResponseSchema>
+type StatusResponse = z.output<typeof statusResponseSchema>
+
+// QVAC types plugin schemas with its own zod but only calls safeParse on them,
+// and hands handlers that safeParse output. SDKs that pin another zod release
+// get a separate zod copy, so schemas cross this boundary untyped and handlers
+// restore the types of the schemas defined above.
+type SdkSchema = QvacPlugin['loadConfigSchema']
+const sdkSchema = (schema: z.ZodType): SdkSchema => schema as unknown as SdkSchema
 
 interface SelectedStats {
   generatedTokens?: number
@@ -165,7 +176,7 @@ const lumabriPlugin: QvacPlugin = definePlugin({
   displayName: 'Lumabri distributed MoE',
   addonPackage: '@lumabri/qvac-adapter',
   skipPrimaryModelPathValidation: true,
-  loadConfigSchema,
+  loadConfigSchema: sdkSchema(loadConfigSchema),
 
   createModel(params) {
     return {
@@ -175,14 +186,15 @@ const lumabriPlugin: QvacPlugin = definePlugin({
 
   handlers: {
     completionStream: defineHandler({
-      requestSchema: completionRequestSchema,
-      responseSchema: completionResponseSchema,
+      requestSchema: sdkSchema(completionRequestSchema),
+      responseSchema: sdkSchema(completionResponseSchema),
       streaming: true,
       // External plugins cannot join QVAC's private RequestRegistry in 0.17.1.
       // The exported cancelLumabri() bridge below performs a real hard cancel.
       cancel: { scope: 'none' },
 
-      async *handler(request) {
+      async *handler(input): AsyncGenerator<CompletionResponse> {
+        const request = input as CompletionRequest
         validateCompletionFeatures(request)
         const model = getModel(request.modelId)
         const requestId = request.requestId ?? `lumabri-${++fallbackRequestSequence}`
@@ -272,21 +284,23 @@ const lumabriPlugin: QvacPlugin = definePlugin({
     }),
 
     lumabriCancel: defineHandler({
-      requestSchema: cancelRequestSchema,
-      responseSchema: cancelResponseSchema,
+      requestSchema: sdkSchema(cancelRequestSchema),
+      responseSchema: sdkSchema(cancelResponseSchema),
       streaming: false,
       cancel: { scope: 'none' },
-      async handler(request) {
+      async handler(input): Promise<CancelResponse> {
+        const request = input as CancelRequest
         return { cancelled: getModel(request.modelId).gateway.abort(request.requestId) }
       }
     }),
 
     lumabriStatus: defineHandler({
-      requestSchema: modelRequestSchema,
-      responseSchema: statusResponseSchema,
+      requestSchema: sdkSchema(modelRequestSchema),
+      responseSchema: sdkSchema(statusResponseSchema),
       streaming: false,
       cancel: { scope: 'none' },
-      async handler(request) {
+      async handler(input): Promise<StatusResponse> {
+        const request = input as ModelRequest
         return getModel(request.modelId).gateway.status()
       }
     })
