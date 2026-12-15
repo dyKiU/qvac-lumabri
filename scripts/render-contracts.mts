@@ -61,7 +61,7 @@ const block = [
 ].join('\n')
 const runtimeBlock = [
   runtimeStartMarker,
-  `Node.js is \`${matrix.runtime.node.range}\`; Zod is \`${matrix.runtime.zod.range}\`. Source-built QVAC workers use Bare runtime \`${matrix.runtime.bare}\`.`,
+  `Node.js is \`${matrix.runtime.node.range}\`; Zod is \`${matrix.runtime.zod.range}\`. Development and source-built QVAC workers use Bare runtime \`${matrix.runtime.bare}\`.`,
   runtimeEndMarker
 ].join('\n')
 

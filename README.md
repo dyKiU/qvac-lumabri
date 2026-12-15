@@ -78,7 +78,7 @@ Use `model` plus `tracker` instead of `localDir` for a Lumabri swarm model.
 |---|---|---|---|---|---|---|
 | stable-0.1 | supported | 0.1.x | 0.17.1 / 0.11.0 | v1 | `post-v0.8.0 @ d493fb2` | `v1.4.0 @ b085b48` |
 | stable-0.1-r2 | supported | 0.1.x | 0.18.1 / 0.12.0 | v1 | `post-v0.8.0 @ d493fb2` | `v1.7.0 @ 259858f` |
-| dev-next | candidate | main | 0.26.0 / 0.22.0 | v1 | `post-v0.8.0 @ 80bf0e3` | `v2.4.0 @ 3f367b9` |
+| dev-next | candidate | main | 0.27.0 / 0.23.0 | v1 | `post-v0.8.0 @ 80bf0e3` | `v2.4.0 @ 3f367b9` |
 | upstream-head | edge | main | main / main | v1 | `main` | `main` |
 <!-- contracts:end -->
 
@@ -87,7 +87,7 @@ gate releases. The daily Upstream compatibility canary builds `dev-next` and
 `upstream-head`, and `check:freshness` compares the `dev-next` QVAC pins with
 npm `latest`.
 <!-- runtime:start -->
-Node.js is `>=20 <23`; Zod is `>=4.6.7 <5.0.0`. Source-built QVAC workers use Bare runtime `bare-runtime@1.34.1`.
+Node.js is `>=20 <23`; Zod is `>=4.6.7 <5.0.0`. Development and source-built QVAC workers use Bare runtime `bare-runtime@1.40.0`.
 <!-- runtime:end -->
 
 See [QVAC contract lines](docs/qvac-contract-lines.md) for **supported vs
@@ -127,6 +127,11 @@ provider. That coordinator then uses Lumabri to RPC only its routed MoE experts.
 See [multi-node QVAC and Lumabri](docs/multi-node.md) for configuration,
 failure boundaries, and the physical-host acceptance test.
 
+## Security
+
+Report vulnerabilities through [private vulnerability reporting](https://github.com/dyKiU/qvac-lumabri/security/advisories/new).
+Keep sensitive details out of public issues and test logs.
+
 ## Verify
 
 ```sh
@@ -140,7 +145,10 @@ npm run bundle         # real QVAC Bare worker
 npm run test:qvac      # QVAC -> adapter -> fake gateway
 ```
 
-CI also builds both Lumabri MoE sides against pinned Colibri sources. A daily
+Hosted CI runs Node 20 and 22 checks on Linux x64, macOS ARM64 and Windows x64.
+The native gateway tests run on Linux and macOS. Linux also builds the model
+host and expert peers and checks local versus RPC token identity. Physical
+multi-node acceptance is a separate test described in the multi-node guide. A daily
 canary detects Lumabri and Colibri head or release drift, checks that the
 `dev-next` QVAC SDK and CLI match npm `latest`, and builds that SDK commit
 plus upstream `main`.

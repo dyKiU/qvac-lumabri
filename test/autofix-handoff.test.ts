@@ -20,6 +20,7 @@ const otherSha = 'b'.repeat(40)
 
 function makePr(overrides: Partial<PullRequestSnapshot> = {}): PullRequestSnapshot {
   return {
+    repository: 'org/adapter',
     number: 105,
     body: '<!-- upstream-autofix -->\n\nRefresh upstream compatibility.',
     headRefName: 'cursor/upstream-compat-autofix-abcd',
@@ -33,6 +34,7 @@ function makePr(overrides: Partial<PullRequestSnapshot> = {}): PullRequestSnapsh
 
 function makeRecord(overrides: Partial<PrivateHandoffRecord> = {}): PrivateHandoffRecord {
   return {
+    repository: 'org/adapter',
     prNumber: 105,
     headSha: baseSha,
     agentId: 'agent_123',
@@ -62,15 +64,16 @@ test('autofix PR requires manual merge even if a legacy PR-body token is present
   })
 })
 
-test('pin-refresh PRs remain eligible for auto-merge without any autofix token', () => {
+test('pin-refresh markers alone never authorize merge', () => {
   const decision = evaluateAutomergeGate(
     makePr({
       headRefName: 'cursor/upstream-pins-12345',
       body: '<!-- upstream-pin-refresh -->\n\nUpdate dev-next pins.'
     })
   )
-  assert.equal(decision.action, 'queue-automerge')
-  assert.equal(decision.kind, 'pin-refresh')
+  assert.equal(decision.action, 'skip')
+  const mixed = makePr({ headRefName: 'cursor/upstream-pins-12345', body: '<!-- upstream-pin-refresh --> <!-- upstream-autofix -->' })
+  assert.equal(evaluateAutomergeGate(mixed).action, 'manual-merge-required')
 })
 
 test('private-record verification requires exact PR number and exact head commit SHA', () => {
@@ -82,6 +85,7 @@ test('private-record verification requires exact PR number and exact head commit
   assert.equal(verifyPrivateHandoffRecord(makeRecord({ consumed: true }), pr).ok, false)
   assert.equal(verifyPrivateHandoffRecord(null, pr).ok, false)
 
+  assert.equal(verifyPrivateHandoffRecord(makeRecord({ repository: 'other/adapter' }), pr).ok, false)
   const enabledOk = evaluateAutomergeGate(pr, {
     privateRecordVerificationEnabled: true,
     privateRecord: makeRecord()

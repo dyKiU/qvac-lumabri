@@ -17,6 +17,7 @@ updates:
       - dependencies
     ignore:
       - dependency-name: "@qvac/*"
+      - dependency-name: bare-runtime
       - dependency-name: zod
         update-types:
           - version-update:semver-major

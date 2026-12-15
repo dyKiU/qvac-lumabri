@@ -4,17 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - contracts.json
-      - README.md
-      - native/**
-      - scripts/check-native-upstreams.mts
-      - scripts/check-contract-freshness.mts
-      - scripts/refresh-candidate-pins.mts
-      - scripts/with-latest-qvac.mts
-      - .github/workflows/upstream.yml
-      - .github/workflows/upstream-pin-refresh.yml
-      - .github/workflows/upstream-automerge.yml
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
@@ -41,7 +30,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
       - run: npm run check:contracts
       - id: matrix
         shell: bash
@@ -59,7 +48,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
       - run: npm run check:freshness
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -73,7 +62,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
       - run: npm run check:native-upstreams
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -108,10 +97,12 @@ jobs:
         env:
           GATEWAY_PATCH: ${{ matrix.contract.lumabri.gatewayPatch }}
         run: adapter/scripts/apply-lumabri-gateway.sh upstream/lumabri "$GATEWAY_PATCH"
-      - run: make -C upstream/lumabri lumabri liblumabri.so colibri_p2p expert_node_glm ENGINE=../colibri/c
+      - name: Build model host and expert peers
+        run: make -C upstream/lumabri lumabri liblumabri.so colibri_p2p expert_node_glm ENGINE=../colibri/c
       - name: Build the engine-neutral Segment integration
         run: make -C upstream/lumabri segment-direct ENGINE=../colibri/c
-      - run: upstream/lumabri/gateway_test.sh
+      - name: Test gateway
+        run: upstream/lumabri/gateway_test.sh
       - name: Prove local and RPC expert outputs match
         shell: bash
         env:
@@ -183,8 +174,42 @@ jobs:
           if compgen -G "$RUNNER_TEMP/qvac-inference-*.tgz" > /dev/null; then
             packages+=("$RUNNER_TEMP"/qvac-inference-*.tgz)
           fi
-          npm install --no-save "${packages[@]}"
+          npm install --no-audit --no-save "${packages[@]}"
           npm run check
           npm run bundle
           npm run verify:bundle
           npm run test:qvac
+
+  published-candidate:
+    name: Published candidate SDK and CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --no-audit
+      - name: Exercise candidate packages
+        run: |
+          set -euo pipefail
+          sdk=$(node -p "require('./contracts.json').contracts.find(c=>c.id==='dev-next').qvac.sdk")
+          cli=$(node -p "require('./contracts.json').contracts.find(c=>c.id==='dev-next').qvac.cli")
+          [[ "$sdk" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ && "$cli" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          npm install --no-audit --no-save --package-lock=false "@qvac/sdk@$sdk" "@qvac/cli@$cli"
+          npm run check
+          npm run bundle && npm run verify:bundle
+          npm run bundle:cli && npm run verify:bundle
+          npm run test:qvac
+          npm run pack:check
+
+  complete:
+    name: Canary verification
+    needs: [contracts, freshness, native-upstream-state, lumabri-colibri, qvac, published-candidate]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(. == "success")' <<< "$RESULTS"

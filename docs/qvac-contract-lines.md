@@ -12,9 +12,10 @@ lines are what this npm release targets.
   (`stable-0.1-r2` devDependencies).
 - Lumabri/Colibri pins are exact git SHAs; gateway patch is
   `native/lumabri-gateway.patch`.
-- Pinned QVAC source builds install `runtime.bare` from `contracts.json`.
-  Supported SDK commits accept `bare-runtime` `^1.24.2`; `dev-next` already
-  declares `^1.34.1`.
+- Clean installs and source builds use the same exact Bare worker runtime
+  from `runtime.bare`. Test both the lockfile and published SDK installs.
+  Resolving fresh dependencies can raise the minimum worker version even
+  when the SDK version stays fixed.
 
 ## Candidate (`dev-next`)
 

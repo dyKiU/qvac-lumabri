@@ -1,159 +1,41 @@
-name: Auto-merge upstream autofix
-
-# Queues squash merge after Upstream compatibility succeeds on an eligible
-# pin-refresh pull request (cursor/upstream-pins-* with <!-- upstream-pin-refresh -->).
-# Autofix PRs are NOT auto-merged: they are labeled autofix:needs-human and
-# require manual review and merge until exact PR number + head commit SHA
-# verification against a private handoff record is enabled.
-# Pin-refresh PRs may change only contracts.json, README.md, and
-# native/lumabri-gateway-main.patch.
-# Requires repository "Allow auto-merge" for pin-refresh PRs.
+name: Review verified updates
 
 on:
   workflow_run:
-    workflows: [Upstream compatibility]
+    workflows: [Verify, Security, Upstream compatibility]
     types: [completed]
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-
+permissions: {}
 concurrency:
-  group: upstream-automerge-${{ github.event.pull_request.number || github.event.workflow_run.id }}
-  cancel-in-progress: true
+  group: review-update-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 jobs:
-  queue-merge:
-    if: >
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success' &&
+  review:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'cursor/')
+      (startsWith(github.event.workflow_run.head_branch, 'dependabot/') ||
+       startsWith(github.event.workflow_run.head_branch, 'cursor/'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: read
     steps:
-      - name: Resolve pull request
-        id: pr
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Require exact provenance or apply autofix:needs-human
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-        run: |
-          set -euo pipefail
-          branch="$HEAD_BRANCH"
-          branch_pattern='^cursor/[A-Za-z0-9._/-]+$'
-          if ! [[ "$branch" =~ $branch_pattern ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Head branch is not an allowed Cursor agent branch name; skipping"
-            exit 0
-          fi
-          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base main \
-            --state open --json number --jq '.[0].number // empty')
-          if [ -z "$number" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "No open PR for branch ${branch}"
-            exit 0
-          fi
-          echo "number=$number" >> "$GITHUB_OUTPUT"
-
-      - name: Gate autofix PRs or queue pin-refresh auto-merge
-        if: steps.pr.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-        run: |
-          set -euo pipefail
-          view=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json \
-            body,headRefName,headRefOid,isDraft,isCrossRepository,autoMergeRequest,files,url)
-          body=$(echo "$view" | jq -r '.body // ""')
-          head=$(echo "$view" | jq -r '.headRefName')
-          head_oid=$(echo "$view" | jq -r '.headRefOid // ""')
-          draft=$(echo "$view" | jq -r '.isDraft')
-          queued=$(echo "$view" | jq -r '.autoMergeRequest.enabled // false')
-          pr_url=$(echo "$view" | jq -r '.url')
-          cross=$(echo "$view" | jq -r '.isCrossRepository')
-
-          if [ "$draft" = true ]; then
-            echo "Draft PR; skipping"
-            exit 0
-          fi
-          if [ "$cross" = true ]; then
-            echo "Pull request head is from another repository; skipping"
-            exit 0
-          fi
-          if [[ "$head" != cursor/* ]]; then
-            echo "Head branch is not a Cursor agent branch; skipping"
-            exit 0
-          fi
-
-          pin_refresh=false
-          if grep -Fq '<!-- upstream-pin-refresh -->' <<< "$body"; then
-            pin_refresh=true
-          fi
-
-          autofix=false
-          if grep -Fq '<!-- upstream-autofix -->' <<< "$body" || grep -Fq '<!-- CURSOR_AGENT_PR_BODY_BEGIN -->' <<< "$body"; then
-            autofix=true
-          fi
-
-          if [ "$pin_refresh" = true ] && [[ "$head" != cursor/upstream-pins-* ]]; then
-            echo "Pin refresh marker is only valid on cursor/upstream-pins-* branches; skipping"
-            exit 0
-          fi
-
-          # Autofix PRs are never auto-merged via PR-body tokens. Require manual
-          # review and merge until private-record verification (exact PR number +
-          # head commit SHA) is enabled; see scripts/autofix-handoff.mts.
-          if [ "$pin_refresh" = false ]; then
-            if [ "$autofix" = false ]; then
-              echo "Missing upstream pin-refresh or autofix marker; skipping"
-              exit 0
-            fi
-            gh label create "autofix:needs-human" --repo "$GITHUB_REPOSITORY" \
-              --color "d93f0b" \
-              --description "Autofix PR requires manual review and merge" \
-              --force >/dev/null 2>&1 || true
-            gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "autofix:needs-human"
-            {
-              echo "### Manual merge required for autofix PR #${PR_NUMBER}"
-              echo ""
-              echo "- PR: ${pr_url}"
-              echo "- Head commit: \`${head_oid}\`"
-              echo "- Applied label: \`autofix:needs-human\`"
-              echo "- Automatic merge is disabled for autofix PRs until exact PR number and head commit SHA verification against a private handoff record is enabled."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "Skipping auto-merge for autofix PR #${PR_NUMBER} (head ${head_oid}); applied autofix:needs-human label (manual merge required)."
-            exit 0
-          fi
-
-          mapfile -t changed < <(echo "$view" | jq -r '.files[].path')
-          if [ "${#changed[@]}" -eq 0 ]; then
-            echo "PR has no changed files; skipping"
-            exit 0
-          fi
-          allowed=(
-            contracts.json
-            README.md
-            native/lumabri-gateway-main.patch
-          )
-          for path in "${changed[@]}"; do
-            ok=false
-            for entry in "${allowed[@]}"; do
-              if [ "$path" = "$entry" ]; then
-                ok=true
-                break
-              fi
-            done
-            if [ "$ok" = false ]; then
-              echo "Out-of-scope file for auto-merge: $path" >&2
-              exit 1
-            fi
-          done
-
-          if [ "$queued" = true ]; then
-            echo "Auto-merge already queued for PR #${PR_NUMBER}"
-            exit 0
-          fi
-
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --delete-branch
-          echo "Queued squash auto-merge for upstream pin-refresh PR #${PR_NUMBER}"
+          PIN_LOGIN: ${{ vars.PIN_APP_LOGIN || 'github-actions[bot]' }}
+          ENABLED_AFTER: ${{ vars.VERIFIED_UPDATES_AFTER }}
+        run: node scripts/review-update.mjs

@@ -6,7 +6,7 @@ interface PackageJson {
   version: string
   engines: { node: string }
   peerDependencies: { '@qvac/sdk': string; zod: string }
-  devDependencies: { '@qvac/sdk': string; '@qvac/cli': string; zod: string }
+  devDependencies: { '@qvac/sdk': string; '@qvac/cli': string; zod: string; 'bare-runtime': string; typescript: string; '@types/node': string }
   files?: string[]
 }
 
@@ -106,7 +106,10 @@ assert.equal(pkg.engines.node, matrix.runtime.node.range)
 assert.deepEqual(matrix.runtime.node.tested, ['20', '22'])
 assert.equal(pkg.peerDependencies.zod, matrix.runtime.zod.range)
 assert.equal(pkg.devDependencies.zod, matrix.runtime.zod.tested)
+assert.match(pkg.devDependencies.typescript, /^5\.9\.\d+$/)
+assert.match(pkg.devDependencies['@types/node'], /^20\.\d+\.\d+$/)
 assert.match(matrix.runtime.numpy, exactVersionPattern)
+assert.equal('bare-runtime@' + pkg.devDependencies['bare-runtime'], matrix.runtime.bare)
 assert.match(matrix.runtime.bare, bareRuntimePattern, 'runtime.bare must be an exact bare-runtime pin')
 assert(readme.includes(matrix.runtime.bare), 'README must document the pinned Bare runtime')
 assert(qvacConfig.plugins.includes('@lumabri/qvac-adapter/plugin'))
