@@ -81,7 +81,7 @@
     "@qvac/cli": "0.12.0",
     "@qvac/sdk": "0.18.1",
     "@types/node": "20.19.43",
-    "bare-runtime": "1.34.1",
+    "bare-runtime": "1.40.0",
     "tsx": "^4.23.15",
     "typescript": "5.9.3",
     "zod": "4.6.7"
