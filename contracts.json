@@ -108,11 +108,11 @@
       "status": "candidate",
       "adapter": "main",
       "qvac": {
-        "sdk": "0.26.0",
-        "sdkGitHead": "852e5541277351a18f2c3d15a879dba99efe29a4",
-        "cli": "0.22.0",
-        "cliGitHead": "852e5541277351a18f2c3d15a879dba99efe29a4",
-        "sourceRef": "852e5541277351a18f2c3d15a879dba99efe29a4",
+        "sdk": "0.27.0",
+        "sdkGitHead": "7684d641c3eda6b596b1737c3d0558d647b620d1",
+        "cli": "0.23.0",
+        "cliGitHead": "7684d641c3eda6b596b1737c3d0558d647b620d1",
+        "sourceRef": "7684d641c3eda6b596b1737c3d0558d647b620d1",
         "delegatedPluginRpc": false
       },
       "gatewayProtocol": 1,

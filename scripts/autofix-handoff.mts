@@ -19,6 +19,7 @@ const AUTOFIX_MARKER = '<!-- upstream-autofix -->'
 const CURSOR_AGENT_BODY_MARKER = '<!-- CURSOR_AGENT_PR_BODY_BEGIN -->'
 
 export interface PullRequestSnapshot {
+  repository: string
   number: number
   body: string
   headRefName: string
@@ -29,6 +30,7 @@ export interface PullRequestSnapshot {
 }
 
 export interface PrivateHandoffRecord {
+  repository: string
   prNumber: number
   headSha: string
   agentId: string
@@ -56,10 +58,13 @@ function hasOnlyAllowedFiles(files: string[]): boolean {
 
 export function verifyPrivateHandoffRecord(
   record: PrivateHandoffRecord | null | undefined,
-  pr: Pick<PullRequestSnapshot, 'number' | 'headRefName' | 'headSha'>
+  pr: Pick<PullRequestSnapshot, 'repository' | 'number' | 'headRefName' | 'headSha'>
 ): { ok: boolean; reason: string } {
   if (!record) {
     return { ok: false, reason: 'No private handoff record found for this PR' }
+  }
+  if (!pr.repository || record.repository !== pr.repository) {
+    return { ok: false, reason: 'Repository mismatch' }
   }
   if (record.consumed) {
     return { ok: false, reason: 'Private handoff record has already been consumed' }
@@ -97,7 +102,7 @@ export function evaluateAutomergeGate(
   const isAutofix =
     pr.body.includes(AUTOFIX_MARKER) || pr.body.includes(CURSOR_AGENT_BODY_MARKER)
 
-  if (isPinRefresh) {
+  if (isPinRefresh && !isAutofix) {
     if (!pr.headRefName.startsWith('cursor/upstream-pins-')) {
       return {
         action: 'skip',
@@ -107,7 +112,7 @@ export function evaluateAutomergeGate(
     if (!hasOnlyAllowedFiles(pr.files)) {
       return { action: 'skip', reason: 'PR changes files outside the auto-merge allowlist' }
     }
-    return { action: 'queue-automerge', kind: 'pin-refresh', reason: 'Eligible pin-refresh PR' }
+    return { action: 'skip', reason: 'Pin refresh requires live provenance and regenerated files' }
   }
 
   if (!isAutofix) {

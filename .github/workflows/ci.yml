@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
       - run: npm run check:contracts
       - id: matrix
         shell: bash
@@ -52,7 +52,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
+      - name: Confirm hosted architecture
+        run: |
+          node -e "require('node:assert/strict').equal(process.arch, process.platform === 'darwin' ? 'arm64' : 'x64')"
       - run: npm run check
 
   package:
@@ -64,8 +67,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
       - run: npm run pack:check
+      - name: Test worker from the unmodified lockfile
+        run: |
+          npm run bundle && npm run verify:bundle
+          npm run test:qvac
+          npm run test:qvac:ssh
 
   qvac-published:
     name: Published QVAC bundle and RPC / ${{ matrix.contract.id }}
@@ -81,7 +89,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit
       - name: Install contract QVAC versions
         shell: bash
         env:
@@ -96,7 +104,7 @@ jobs:
               exit 1
             fi
           done
-          npm install --no-save --package-lock=false "@qvac/sdk@${QVAC_SDK}" "@qvac/cli@${QVAC_CLI}"
+          npm install --no-audit --no-save --package-lock=false "@qvac/sdk@${QVAC_SDK}" "@qvac/cli@${QVAC_CLI}"
       - run: npm run bundle
       - run: npm run verify:bundle
       - run: npm run bundle:cli
@@ -212,12 +220,9 @@ jobs:
           npm pack --pack-destination "$RUNNER_TEMP"
       - name: Install source-built SDK
         working-directory: adapter
-        run: npm install --no-save "$RUNNER_TEMP"/qvac-sdk-*.tgz
-      - name: Install contract-pinned Bare runtime
-        working-directory: adapter
         run: |
           spec=$(node -p "require('./contracts.json').runtime.bare")
-          npm install --no-save "$spec"
+          npm install --no-audit --no-save "$RUNNER_TEMP"/qvac-sdk-*.tgz "$spec"
           installed=$(node -p "JSON.parse(require('fs').readFileSync('node_modules/bare-runtime/package.json','utf8')).version")
           expected=${spec#bare-runtime@}
           if [ "$installed" != "$expected" ]; then
@@ -226,3 +231,14 @@ jobs:
           fi
       - run: npm run bundle && npm run verify:bundle && npm run test:qvac
         working-directory: adapter
+
+  complete:
+    name: Adapter verification
+    needs: [contracts, unit, package, qvac-published, native-gateway, native-moe, qvac-source]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(. == "success")' <<< "$RESULTS"

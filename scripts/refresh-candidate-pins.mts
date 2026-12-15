@@ -135,6 +135,9 @@ async function loadLive(): Promise<{
       if (!releaseResponse.ok) throw new Error(`${slug} release: HTTP ${releaseResponse.status}`)
       const head = await headResponse.json() as { sha: string }
       const release = await releaseResponse.json() as { tag_name: string }
+      if (!/^[0-9a-f]{40}$/.test(head.sha) || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) {
+        throw new Error('Unexpected native revision or release tag')
+      }
       return { head: head.sha, release: release.tag_name }
     }
   }

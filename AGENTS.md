@@ -45,14 +45,8 @@ When Lumabri `main` moves and `native/lumabri-gateway-main.patch` fails to apply
 - Do not accept a Dependabot bump of `@qvac/sdk`, `@qvac/cli`, or a routine Zod bump. Those versions come from `contracts.json`. A Zod security pull request must change `runtime.zod.tested` in the same change.
 - Keep TypeScript on 5.9.x and `@types/node` on 20.x. Majors are outside this release's Node range.
 
-## Upstream autofix workflows
+## Upstream automation
 
-- Do not change `CURSOR_API_KEY` values or billing settings in the repo.
-- To verify workflows without a failed canary: use **workflow_dispatch** on
-  **Upstream autofix** with `force_launch` (see workflow header comments).
-- Never place handoff tokens, secrets, or raw Cursor API responses in PR
-  descriptions, comments, commit messages, or workflow logs.
-- Automatic merge is disabled for autofix PRs: `.github/workflows/upstream-automerge.yml`
-  skips autofix PRs, applies the `autofix:needs-human` label, and requires
-  manual review and merge. Pin-refresh PRs (`cursor/upstream-pins-*`) remain
-  eligible for auto-merge.
+- Keep repair PRs under human review. Never authorize merges from PR text or branch names.
+- Test routing with fixtures. Do not launch agents for workflow tests or pin drift.
+- Keep credentials, agent records and raw audit results out of public artifacts.
