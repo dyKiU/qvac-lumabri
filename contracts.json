@@ -108,11 +108,11 @@
       "status": "candidate",
       "adapter": "main",
       "qvac": {
-        "sdk": "0.27.0",
-        "sdkGitHead": "7684d641c3eda6b596b1737c3d0558d647b620d1",
-        "cli": "0.23.0",
-        "cliGitHead": "7684d641c3eda6b596b1737c3d0558d647b620d1",
-        "sourceRef": "7684d641c3eda6b596b1737c3d0558d647b620d1",
+        "sdk": "0.28.0",
+        "sdkGitHead": "a9014ea4fc880096c079b969e2c9343aa12a35db",
+        "cli": "0.24.0",
+        "cliGitHead": "a9014ea4fc880096c079b969e2c9343aa12a35db",
+        "sourceRef": "a9014ea4fc880096c079b969e2c9343aa12a35db",
         "delegatedPluginRpc": false
       },
       "gatewayProtocol": 1,
@@ -131,7 +131,7 @@
       },
       "colibri": {
         "release": "v2.4.0",
-        "sourceRef": "3f367b9bd0b426db1856948c0df94219e1b1a0b7"
+        "sourceRef": "250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca"
       },
       "proof": [
         "unit",
