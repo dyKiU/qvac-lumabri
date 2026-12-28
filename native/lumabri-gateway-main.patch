@@ -160,7 +160,7 @@ index c209995..0042d88 100755
       * The model's existing cache lock protects the resident slot lifetime. */
      pthread_mutex_lock(&g_pilot_mx);
 diff --git a/engine_patches/qwen38_draft_head.h b/engine_patches/qwen38_draft_head.h
-index cf36343..3b26766 100644
+index cf36343..a9274c4 100644
 --- a/engine_patches/qwen38_draft_head.h
 +++ b/engine_patches/qwen38_draft_head.h
 @@ -16,7 +16,8 @@
@@ -183,7 +183,19 @@ index cf36343..3b26766 100644
      free(m->mtp_norm_emb); free(m->mtp_norm_hid);
      q38_weight_free(&m->mtp_fc_emb); q38_weight_free(&m->mtp_fc_hid);
      free(m->mtp_mixer.norm); q38_weight_free(&m->mtp_mixer.down); q38_weight_free(&m->mtp_mixer.up);
-@@ -89,9 +91,9 @@ static int lmb_q38_head_session_create(void *owner, uint32_t context_tokens, voi
+@@ -71,7 +73,10 @@ static void lmb_q38_head_return(Model *m, LmbQ38HeadSession *s) {
+     int i = m->c.layers;
+     s->len = m->mtp_len; s->pend_n = m->mtp_pend_n;
+     memcpy(s->pend_tok, m->mtp_pend_tok, sizeof s->pend_tok);
+-    m->K[i] = m->V[i] = m->IK[i] = NULL; m->mtp_pend = NULL;
++    m->K[i] = NULL;
++    m->V[i] = NULL;
++    m->IK[i] = NULL;
++    m->mtp_pend = NULL;
+     m->mtp_len = m->mtp_pend_n = 0; m->kv_cap = m->max_t = 0;
+ }
+ 
+@@ -89,9 +94,9 @@ static int lmb_q38_head_session_create(void *owner, uint32_t context_tokens, voi
      if (!context_tokens || context_tokens > (uint32_t)c->max_positions) return -1;
      LmbQ38HeadSession *s = (LmbQ38HeadSession *)calloc(1, sizeof *s);
      if (!s) return -1;
@@ -195,7 +207,7 @@ index cf36343..3b26766 100644
      s->IK = (float *)calloc((size_t)context_tokens * (size_t)c->idx_dim, sizeof(float));
      s->pend = (float *)calloc((size_t)Q38_SPEC_ROWS * (size_t)c->hc_width, sizeof(float));
      if (!s->K || !s->V || !s->IK || !s->pend) { lmb_q38_head_session_destroy(owner, s); return -1; }
-@@ -150,8 +152,8 @@ static int lmb_q38_head_open(Model *m, uint64_t memory_limit_bytes) {
+@@ -150,8 +155,8 @@ static int lmb_q38_head_open(Model *m, uint64_t memory_limit_bytes) {
      m->L = (Layer *)calloc((size_t)c->layers + 1, sizeof(Layer));
      m->cache = (LCache *)calloc((size_t)c->layers + 1, sizeof(LCache));
      m->expert_scales = (Q38ExpertScaleCache *)calloc((size_t)c->layers + 1, sizeof(*m->expert_scales));
