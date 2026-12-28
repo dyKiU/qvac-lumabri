@@ -159,6 +159,65 @@ index c209995..0042d88 100755
      /* Do not call expert_get: a reference must NEVER fetch a missing weight.
       * The model's existing cache lock protects the resident slot lifetime. */
      pthread_mutex_lock(&g_pilot_mx);
+diff --git a/engine_patches/qwen38_draft_head.h b/engine_patches/qwen38_draft_head.h
+index cf36343..a9274c4 100644
+--- a/engine_patches/qwen38_draft_head.h
++++ b/engine_patches/qwen38_draft_head.h
+@@ -16,7 +16,8 @@
+ #include "src/runtime/lumabri_draft_head.h"
+ 
+ typedef struct {
+-    float *K, *V, *IK;                /* the head's attention and indexer rows */
++    Q38Kv *K, *V;                     /* halves or floats, as the Model's (q38_kv16) */
++    float *IK;                        /* indexer row */
+     float *pend;                      /* Q38_SPEC_ROWS rows of streams awaiting their next token */
+     int pend_tok[Q38_SPEC_ROWS];
+     int len, pend_n;
+@@ -52,7 +53,8 @@ static void lmb_q38_head_close(Model *m) {
+     /* The route trace has one row per model layer, none for the head. */
+     if (m->ehit) { for (int r = 0; r < i; r++) free(m->ehit[r]); free(m->ehit); m->ehit = NULL; }
+     free(m->L); free(m->cache); free(m->expert_scales); free(m->K); free(m->V); free(m->IK);
+-    m->L = NULL; m->cache = NULL; m->expert_scales = NULL; m->K = m->V = m->IK = NULL;
++    m->L = NULL; m->cache = NULL; m->expert_scales = NULL;
++    m->K = NULL; m->V = NULL; m->IK = NULL;
+     free(m->mtp_norm_emb); free(m->mtp_norm_hid);
+     q38_weight_free(&m->mtp_fc_emb); q38_weight_free(&m->mtp_fc_hid);
+     free(m->mtp_mixer.norm); q38_weight_free(&m->mtp_mixer.down); q38_weight_free(&m->mtp_mixer.up);
+@@ -71,7 +73,10 @@ static void lmb_q38_head_return(Model *m, LmbQ38HeadSession *s) {
+     int i = m->c.layers;
+     s->len = m->mtp_len; s->pend_n = m->mtp_pend_n;
+     memcpy(s->pend_tok, m->mtp_pend_tok, sizeof s->pend_tok);
+-    m->K[i] = m->V[i] = m->IK[i] = NULL; m->mtp_pend = NULL;
++    m->K[i] = NULL;
++    m->V[i] = NULL;
++    m->IK[i] = NULL;
++    m->mtp_pend = NULL;
+     m->mtp_len = m->mtp_pend_n = 0; m->kv_cap = m->max_t = 0;
+ }
+ 
+@@ -89,9 +94,9 @@ static int lmb_q38_head_session_create(void *owner, uint32_t context_tokens, voi
+     if (!context_tokens || context_tokens > (uint32_t)c->max_positions) return -1;
+     LmbQ38HeadSession *s = (LmbQ38HeadSession *)calloc(1, sizeof *s);
+     if (!s) return -1;
+-    size_t kv = (size_t)c->kv_heads * context_tokens * (size_t)c->head_dim;
++    size_t cells = (size_t)c->kv_heads * context_tokens * (size_t)c->head_dim;
+     s->context = context_tokens;
+-    s->K = (float *)calloc(kv, sizeof(float)); s->V = (float *)calloc(kv, sizeof(float));
++    s->K = q38_kv_alloc(cells); s->V = q38_kv_alloc(cells);
+     s->IK = (float *)calloc((size_t)context_tokens * (size_t)c->idx_dim, sizeof(float));
+     s->pend = (float *)calloc((size_t)Q38_SPEC_ROWS * (size_t)c->hc_width, sizeof(float));
+     if (!s->K || !s->V || !s->IK || !s->pend) { lmb_q38_head_session_destroy(owner, s); return -1; }
+@@ -150,8 +155,8 @@ static int lmb_q38_head_open(Model *m, uint64_t memory_limit_bytes) {
+     m->L = (Layer *)calloc((size_t)c->layers + 1, sizeof(Layer));
+     m->cache = (LCache *)calloc((size_t)c->layers + 1, sizeof(LCache));
+     m->expert_scales = (Q38ExpertScaleCache *)calloc((size_t)c->layers + 1, sizeof(*m->expert_scales));
+-    m->K = (float **)calloc((size_t)c->layers + 1, sizeof(float *));
+-    m->V = (float **)calloc((size_t)c->layers + 1, sizeof(float *));
++    m->K = (Q38Kv **)calloc((size_t)c->layers + 1, sizeof(Q38Kv *));
++    m->V = (Q38Kv **)calloc((size_t)c->layers + 1, sizeof(Q38Kv *));
+     m->IK = (float **)calloc((size_t)c->layers + 1, sizeof(float *));
+     if (!m->L || !m->cache || !m->expert_scales || !m->K || !m->V || !m->IK) return -1;
+     m->expert_prefetch = 0;
 diff --git a/engine_patches/v41_boundary.h b/engine_patches/v41_boundary.h
 index 91a856d..ce9a2f8 100644
 --- a/engine_patches/v41_boundary.h
@@ -902,20 +961,36 @@ index c6b8dec..1736a7f 100644
      uint32_t layers,h,vocab,context,eos,hc,rank,qh,kv,hd,rot,ih,id,budget,ratio;
      uint32_t experts,topk,inter,shared,kh,vh,kd,vd,conv,cd,ple,nd,nh,pd,pc;
 diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
-index a98d5bb..9258a4c 100644
+index a98d5bb..a862944 100644
 --- a/tools/prepare_cuda_segment.py
 +++ b/tools/prepare_cuda_segment.py
-@@ -148,29 +148,38 @@ def qwen36_chain(path):
+@@ -63,8 +63,9 @@ def qwen38(path):
+     # borrow a served layer's slot sizes, are never planned, and compute on
+     # the CPU from the weights in RAM as before.
+     text = open(core, encoding="utf-8").read()
+-    if "lmb_q38_gpu_skip" not in text:
+-        text = once(text, "static void q38_tier_note(int layer,int eid,const Slot *ex) {\n    if(g_q38_gguf_tier){\n",
++    tier_hook = "static void q38_tier_note(int layer,int eid,const Slot *ex) {\n    if(g_q38_gguf_tier){\n"
++    if "lmb_q38_gpu_skip" not in text and tier_hook in text:
++        text = once(text, tier_hook,
+                     "static unsigned char *lmb_q38_gpu_skip; static int lmb_q38_gpu_lo, lmb_q38_gpu_hi = 0x7fffffff;\n"
+                     "static void q38_tier_note(int layer,int eid,const Slot *ex) {\n    if(g_q38_gguf_tier){\n"
+                     "        if(lmb_q38_gpu_skip&&lmb_q38_gpu_skip[layer])return;\n")
+@@ -148,32 +149,51 @@ def qwen36_chain(path):
                  '#define LMB_CC_HI(n) (lmb_cc_hi < 0 ? (n) : lmb_cc_hi)\n')
      loops = re.compile(r"for \(int i = 0; i < (L|c->n_layers|m->c\.n_layers)( && ok)?; i\+\+\)")
      text, count = loops.subn(lambda m: "for (int i = LMB_CC_LO; i < LMB_CC_HI(%s)%s; i++)" % (m.group(1), m.group(2) or ""), text)
 -    if count != 47:
 -        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 47" % count)
-+    if count != 56:
-+        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 56" % count)
++    if count not in (56, 57):
++        raise SystemExit("prepare_cuda_segment: %d layer loops in the Qwen3.6 chain, expected 56 or 57" % count)
      text = once(text, "for (int i = 0; ch->dm_fmt >= 100 && i < c->n_layers; i++)",
                  "for (int i = LMB_CC_LO; ch->dm_fmt >= 100 && i < LMB_CC_HI(c->n_layers); i++)")
      text = once(text, "    for (; i < m->c.n_layers; i++) {", "    for (; i < LMB_CC_HI(m->c.n_layers); i++) {")
++    logit_anchor = "        if (last) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));"
++    logit_elif = "        } else if (last) memcpy(logit, cc_ptr(ch->outd), (size_t)nlogits * c->vocab * sizeof(float));"
++    if text.count(logit_anchor) == 0 and text.count(logit_elif) == 1:
++        text = text.replace(logit_elif, logit_anchor)
      for old, new in (
              ("pend_fuse = ok && i + 1 < L && ", "pend_fuse = ok && i + 1 < LMB_CC_HI(L) && "),
              ("if (ok && i + 1 < L) ok = cc_submit(0)", "if (ok && i + 1 < LMB_CC_HI(L)) ok = cc_submit(0)"),
@@ -952,28 +1027,77 @@ index a98d5bb..9258a4c 100644
 +    elif recover_old in text:
 +        text = once(text, recover_old, recover_old + "    if (lmb_cc_hi >= 0) { lmb_cc_lost = 1; return; }\n")
      # What the start line says is what was placed.
-     text = once(text, '"[chain] qwen36: %d layers on CUDA device %d (%d attention), lm_head too; %.1f MiB of parameters, "',
-                 '"[chain] qwen36: %d layers on CUDA device %d (%d attention)%s; %.1f MiB of parameters, "')
-@@ -602,10 +611,14 @@ def main():
+-    text = once(text, '"[chain] qwen36: %d layers on CUDA device %d (%d attention), lm_head too; %.1f MiB of parameters, "',
+-                '"[chain] qwen36: %d layers on CUDA device %d (%d attention)%s; %.1f MiB of parameters, "')
++    chain_banner_coli = '"[chain] qwen36: %d layers on " COLI_GPU_DEVICE " %d (%d attention), lm_head too; %.1f MiB of parameters, "'
++    chain_banner_cuda = '"[chain] qwen36: %d layers on CUDA device %d (%d attention), lm_head too; %.1f MiB of parameters, "'
++    if chain_banner_coli in text:
++        text = once(text, chain_banner_coli,
++                    '"[chain] qwen36: %d layers on " COLI_GPU_DEVICE " %d (%d attention)%s; %.1f MiB of parameters, "')
++    else:
++        text = once(text, chain_banner_cuda,
++                    '"[chain] qwen36: %d layers on CUDA device %d (%d attention)%s; %.1f MiB of parameters, "')
+     text = once(text, "            L, ch->dev, ch->n_attn, np * 4 / 1048576.0, own / 1048576.0,\n"
+                       "            (double)(L - ch->n_attn) * ",
+                 "            LMB_CC_HI(L) - LMB_CC_LO, ch->dev, ch->n_attn, lmb_cc_hi < 0 ? \", lm_head too\" : \", a Segment's range\",\n"
+@@ -602,10 +622,20 @@ def main():
          return qwen36_chain(path)
      lines = text.split("\n")
      begin = next(i for i, line in enumerate(lines) if "int expert_is_int4 = 1, expert_mixed = 0;" in line)
 -    end = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
 -    block = lines[begin:end - 1]
 -    if block[-1].strip() or block[-2].strip() != "}":
-+    q36c = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
-+    close = q36c - 1
-+    while close > begin and (not lines[close].strip() or lines[close].strip().startswith("#")
-+                             or "q36_gq_settle" in lines[close]):
-+        close -= 1
-+    if lines[close].strip() != "}":
-         raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
-+    block = lines[begin:close + 1]
+-        raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
++    warm = next((i for i, line in enumerate(lines) if "tier_warmstart(&m, expert_is_int4)" in line), None)
++    sycl = None
++    if warm is not None:
++        sycl = next((i for i, line in enumerate(lines)
++                     if i > warm and line.strip() == "#ifdef COLI_SYCL"), None)
++    if sycl is not None:
++        block = lines[begin:sycl]
++        if not block or block[-1].strip() != "}":
++            raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
++    else:
++        end = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
++        block = lines[begin:end - 1]
++        if block[-1].strip() or block[-2].strip() != "}":
++            raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
      block = "\n".join(block)
      outside = "(l < lmb_gpu_lo || l >= lmb_gpu_hi)"
      # A Segment loads its own layers only. The tier sizes one slot table for
+diff --git a/tools/prepare_draft_rows.py b/tools/prepare_draft_rows.py
+index 9aa841d..f82ea0c 100644
+--- a/tools/prepare_draft_rows.py
++++ b/tools/prepare_draft_rows.py
+@@ -196,14 +196,21 @@ def prepare(root):
+     uint32_t lmb_draft_capacity, lmb_draft_rows, lmb_draft_base;
+     uint32_t lmb_draft_limit; /* rows per provisional run the reservation covers */
+ } Qwen38SegmentSession;''')
+-    s = once(s, '''typedef struct {
++    sess_kv = '''typedef struct {
+     Qwen38SegmentEngine *engine;
+-    float **K, **V, **IK, **DN_rec, **DN_conv;''', '''typedef struct LmbQ38DraftRow {
++    Q38Kv **K, **V;                  /* halves or floats, as the Model's (q38_kv16) */
++    float **IK, **DN_rec, **DN_conv;'''
++    sess_legacy = '''typedef struct {
++    Qwen38SegmentEngine *engine;
++    float **K, **V, **IK, **DN_rec, **DN_conv;'''
++    draft_prefix = '''typedef struct LmbQ38DraftRow {
+     float *cells; int64_t ple_history[2]; int ple_history_len;
+ } LmbQ38DraftRow;
+-typedef struct {
+-    Qwen38SegmentEngine *engine;
+-    float **K, **V, **IK, **DN_rec, **DN_conv;''')
++'''
++    if sess_kv in s:
++        s = once(s, sess_kv, draft_prefix + sess_kv)
++    else:
++        s = once(s, sess_legacy, draft_prefix + sess_legacy)
+     anchor = 'static void qwen38_segment_session_state_free(Qwen38SegmentSession *s) {\n    if (!s) return;'
+     s = once(s, anchor, 'static void lmb_q38_draft_free(Qwen38SegmentSession *s);\n' + anchor +
+              '\n    lmb_q38_draft_free(s);')
 diff --git a/tools/prepare_engine_source.py b/tools/prepare_engine_source.py
-index cab7aae..3ab0250 100644
+index cab7aae..6a81925 100644
 --- a/tools/prepare_engine_source.py
 +++ b/tools/prepare_engine_source.py
 @@ -18,8 +18,8 @@ import tempfile
@@ -982,8 +1106,8 @@ index cab7aae..3ab0250 100644
  # on. --check-version stops first and says which release to use.
 -SUPPORTED_VERSION = "2.1.0"
 -SUPPORTED_COMMIT = "704a3f68184b78367a04cb5526e428dc2f90f05b"
-+SUPPORTED_VERSION = "2.4.0"
-+SUPPORTED_COMMIT = "3f367b9bd0b426db1856948c0df94219e1b1a0b7"
++SUPPORTED_VERSION = "2.5.0"
++SUPPORTED_COMMIT = "250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca"
  SUPPORTED_GET = (f"git clone --branch v{SUPPORTED_VERSION} https://github.com/JustVugg/colibri.git")
  
  SOURCE_SUFFIXES = {".c", ".h", ".cc", ".hh", ".cpp", ".hpp", ".cxx", ".hxx",
@@ -1020,7 +1144,7 @@ index 94be353..b4c8ef8 100644
      s=replace_once(s,'    engine->model.embed = load_t(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden);',
                     '    engine->model.embed = load_t_gx(&engine->model, "model.embed_tokens.weight", ec->vocab, ec->hidden, NULL, &engine->model.gembed, 0);')
 diff --git a/tools/prepare_qwen38_gguf.py b/tools/prepare_qwen38_gguf.py
-index 53f16fe..b0b821f 100644
+index 53f16fe..d7216eb 100644
 --- a/tools/prepare_qwen38_gguf.py
 +++ b/tools/prepare_qwen38_gguf.py
 @@ -4,10 +4,26 @@ import re
@@ -1066,21 +1190,21 @@ index 53f16fe..b0b821f 100644
      a=s.index('static void q38_load_ple(');b=s.index('\nstatic void q38_alloc_state(',a)
      part=s[a:b];end=part.rfind('\n}')
      part=part[:end]+'''
-@@ -72,9 +93,31 @@ def prepare(root):
+@@ -72,9 +93,44 @@ def prepare(root):
          m->resident_weight_bytes+=(uint64_t)t->nbytes;
      }
  '''+part[end:];s=s[:a]+part+s[b:]
 -    a=s.index('static void q38_ple_row(');b=s.index('\nstatic int64_t q38_hash_row(',a)
 -    part=s[a:b];start=part.index('    if(t->dtype==4){')
 -    part=part[:start]+'''    const uint8_t *bytes=m->lmb_ple_parts[p];
-+    if 'static void q38_ple_rows(' in s:
-+        a=s.index('static void q38_ple_rows(')
-+        b=s.index('\nstatic void q38_ple_row(',a)
-+        part=s[a:b]
-+        start=part.index('    st_tensor *t=m->ple_parts[p];')
-+        end=part.index('    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);',start)
-+        end=part.index('\n',end)+1
-+        part=part[:start]+'''    st_tensor *t=m->ple_parts[p];
++    def patch_ple_rows_resident(part):
++        start = part.index('    st_tensor *t=m->ple_parts[p];')
++        end = part.index('    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);', start)
++        end = part.index('\n', end) + 1
++        if 'ple_read_bytes' in part[end:end + 240]:
++            end2 = part.index('    __atomic_fetch_add(&m->ple_read_bytes', end)
++            end = part.index('\n', end2) + 1
++        body = '''    st_tensor *t=m->ple_parts[p];
 +    const uint8_t *bytes=m->lmb_ple_parts[p];
 +    Q38_NEED(bytes,"resident PLE table is unavailable");
 +    int64_t at=local*c->ngram_head_dim;
@@ -1092,7 +1216,20 @@ index 53f16fe..b0b821f 100644
 +        out[d]=t->dtype==0?bf16_to_f32(x):f16_to_f32(x);
 +    }
 +    __atomic_fetch_add(&m->ple_reads,1,__ATOMIC_RELAXED);
-+'''+part[end:]
++'''
++        if 'ple_read_bytes' in part[start:end]:
++            body += '    __atomic_fetch_add(&m->ple_read_bytes,(uint64_t)n*st_dtype_esz(t->dtype),__ATOMIC_RELAXED);\n'
++        return part[:start] + body + part[end:]
++
++    if 'static void q38_ple_rows_uncached(' in s:
++        a = s.index('static void q38_ple_rows_uncached(')
++        b = s.index('\nstatic void q38_ple_rows(', a)
++        part = patch_ple_rows_resident(s[a:b])
++        s = s[:a] + part + s[b:]
++    elif 'static void q38_ple_rows(' in s:
++        a=s.index('static void q38_ple_rows(')
++        b=s.index('\nstatic void q38_ple_row(',a)
++        part=patch_ple_rows_resident(s[a:b])
 +        s=s[:a]+part+s[b:]
 +    else:
 +        a=s.index('static void q38_ple_row(');b=s.index('\nstatic int64_t q38_hash_row(',a)
@@ -1101,7 +1238,7 @@ index 53f16fe..b0b821f 100644
      Q38_NEED(bytes,"resident PLE table is unavailable");
      int64_t at=local*c->ngram_head_dim;
      if(t->dtype==4)for(int d=0;d<c->ngram_head_dim;d++)out[d]=e4m3_decode(bytes[at+d])*m->ple_weight_scale;
-@@ -85,15 +128,17 @@ def prepare(root):
+@@ -85,15 +141,17 @@ def prepare(root):
      }
  }
  ''';part=part.replace(' st_tensor *t=m->ple_parts[p]; const char *nm=m->ple_part_names[p];',' st_tensor *t=m->ple_parts[p];')
@@ -1128,29 +1265,57 @@ index 53f16fe..b0b821f 100644
             '''    free(m->ple_history); free(m->PLE_conv_state); free(m->c.is_attn); st_destroy(&m->S);
      if(m->ehit){for(int i=0;i<rows;i++)free(m->ehit[i]);free(m->ehit);}
 diff --git a/tools/prepare_qwen38_mtp.py b/tools/prepare_qwen38_mtp.py
-index 09e6a96..94da897 100644
+index 09e6a96..ddb935d 100644
 --- a/tools/prepare_qwen38_mtp.py
 +++ b/tools/prepare_qwen38_mtp.py
-@@ -23,6 +23,7 @@ UPSTREAM_LOADER = '''    snprintf(nm,sizeof nm,"%s.pre_fc_norm_embedding.weight"
+@@ -21,8 +21,11 @@ UPSTREAM_LOADER = '''    snprintf(nm,sizeof nm,"%s.pre_fc_norm_embedding.weight"
+     m->mtp=1;                                 /* from here on index c.layers is the head's layer */
+     m->mtp_drafts=2;
  '''
- UPSTREAM_STATE = '''    int mtp, mtp_wiring;
+-UPSTREAM_STATE = '''    int mtp, mtp_wiring;
++UPSTREAM_STATE_VARIANTS = (
++    '''    int mtp, mtp_wiring;
      int mtp_drafts;                   /* drafts per verify when Q38_MTP_DRAFTS is unset */
 +    int mtp_pstep;                    /* the verify's depth from the drafts' probabilities when Q38_MTP_PSTEP is unset */
++    float mtp_minp;                   /* Q38_MTP_MINP when unset (q38_mtp_card_defaults) */
      size_t mtp_expert_bytes;          /* one routed expert of the head, gate, up and down (0 when fused) */
      char mtp_prefix[32];
      float *mtp_norm_emb, *mtp_norm_hid;
-@@ -30,6 +31,8 @@ UPSTREAM_STATE = '''    int mtp, mtp_wiring;
+@@ -30,18 +33,39 @@ UPSTREAM_STATE = '''    int mtp, mtp_wiring;
      GatedResidual mtp_mixer;
      int mtp_len, mtp_pend_n, mtp_pend_tok[Q38_SPEC_ROWS];
      float *mtp_pend;                  /* Q38_SPEC_ROWS rows of hc_width */
+-'''
 +    DraftVocab *draft_vocab;          /* the tokens the head scores for a draft; NULL = the whole vocabulary */
 +    float mtp_p;                      /* the last draft's probability under the head (q38_draft_p) */
- '''
++''',
++    '''    int mtp, mtp_wiring;
++    int mtp_drafts;                   /* drafts per verify when Q38_MTP_DRAFTS is unset */
++    int mtp_pstep;                    /* the verify's depth from the drafts' probabilities when Q38_MTP_PSTEP is unset */
++    size_t mtp_expert_bytes;          /* one routed expert of the head, gate, up and down (0 when fused) */
++    char mtp_prefix[32];
++    float *mtp_norm_emb, *mtp_norm_hid;
++    Q38Weight mtp_fc_emb, mtp_fc_hid;
++    GatedResidual mtp_mixer;
++    int mtp_len, mtp_pend_n, mtp_pend_tok[Q38_SPEC_ROWS];
++    float *mtp_pend;                  /* Q38_SPEC_ROWS rows of hc_width */
++    DraftVocab *draft_vocab;          /* the tokens the head scores for a draft; NULL = the whole vocabulary */
++    float mtp_p;                      /* the last draft's probability under the head (q38_draft_p) */
++''',
++)
  OPEN_FLAG = 'UINT64_C(0x4c4d424d54504844)'  # "LMBMTPHD", LMB_EDGE_OPEN_DRAFT_HEAD
  
-@@ -41,7 +44,11 @@ def prepare(root):
-         if core.count(text) != 1:
-             raise RuntimeError('Qwen3.8 MTP ' + name + ' changed upstream; review engine_patches/qwen38_draft_head.h')
+ 
+ def prepare(root):
+     root = Path(root)
+     core = (root / 'qwen38_core.h').read_text()
+-    for name, text in (('loader', UPSTREAM_LOADER), ('state', UPSTREAM_STATE)):
+-        if core.count(text) != 1:
+-            raise RuntimeError('Qwen3.8 MTP ' + name + ' changed upstream; review engine_patches/qwen38_draft_head.h')
++    if core.count(UPSTREAM_LOADER) != 1:
++        raise RuntimeError('Qwen3.8 MTP loader changed upstream; review engine_patches/qwen38_draft_head.h')
++    if not any(core.count(text) == 1 for text in UPSTREAM_STATE_VARIANTS):
++        raise RuntimeError('Qwen3.8 MTP state changed upstream; review engine_patches/qwen38_draft_head.h')
      # planner_adapters/qwen38_gguf.h prices this many pending rows per conversation.
 -    if core.count('#define Q38_SPEC_ROWS 6\n') != 1:
 +    for rows in (8, 6):
@@ -1177,7 +1342,7 @@ index 087dc35..503fc4e 100644
      s=s[:start]+body+s[end:]
      start=s.index('static int xf_a32(Model *m) {')
 diff --git a/tools/prepare_v41_range.py b/tools/prepare_v41_range.py
-index 1baacd9..1ac24cd 100644
+index 1baacd9..760f9af 100644
 --- a/tools/prepare_v41_range.py
 +++ b/tools/prepare_v41_range.py
 @@ -20,8 +20,8 @@ def replace_once(text, before, after):
@@ -1186,8 +1351,8 @@ index 1baacd9..1ac24cd 100644
      # functions in a future release. Deliberate revalidation is required.
 -    if hashlib.sha256(text.encode()).hexdigest() != '3dbc511047cc0fd40b09d8476d00bf6cdbef08f54ebd70cf4d10b24e10c833ff':
 -        raise ValueError('V4.1 range engine requires pinned Colibri 2.1.0')
-+    if hashlib.sha256(text.encode()).hexdigest() != '44c3642a3194aaebe491b4aa29af93ef2102f63776c0dc6229640c50a4e8c90b':
-+        raise ValueError('V4.1 range engine requires pinned Colibri 2.3.0')
++    if hashlib.sha256(text.encode()).hexdigest() != '9da3f53991f25b537982b91e5c86157f61e52631515cf702a987fceeaffc0ccd':
++        raise ValueError('V4.1 range engine requires pinned Colibri 2.5.0')
      text = replace_once(text, '#include "st.h"', '#include "v41_st.h"')
      text = replace_once(text, '    int fd_w, fd_s;\n    int64_t off_w, off_s, rows;',
                          '    int fd_w, fd_s;\n    uint8_t *resident_w, *resident_s;\n    size_t resident_w_bytes, resident_s_bytes;\n    int64_t resident_base_w, resident_base_s;\n    int64_t off_w, off_s, rows;')
