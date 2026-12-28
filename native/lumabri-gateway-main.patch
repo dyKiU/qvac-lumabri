@@ -159,6 +159,53 @@ index c209995..0042d88 100755
      /* Do not call expert_get: a reference must NEVER fetch a missing weight.
       * The model's existing cache lock protects the resident slot lifetime. */
      pthread_mutex_lock(&g_pilot_mx);
+diff --git a/engine_patches/qwen38_draft_head.h b/engine_patches/qwen38_draft_head.h
+index cf36343..3b26766 100644
+--- a/engine_patches/qwen38_draft_head.h
++++ b/engine_patches/qwen38_draft_head.h
+@@ -16,7 +16,8 @@
+ #include "src/runtime/lumabri_draft_head.h"
+ 
+ typedef struct {
+-    float *K, *V, *IK;                /* the head's attention and indexer rows */
++    Q38Kv *K, *V;                     /* halves or floats, as the Model's (q38_kv16) */
++    float *IK;                        /* indexer row */
+     float *pend;                      /* Q38_SPEC_ROWS rows of streams awaiting their next token */
+     int pend_tok[Q38_SPEC_ROWS];
+     int len, pend_n;
+@@ -52,7 +53,8 @@ static void lmb_q38_head_close(Model *m) {
+     /* The route trace has one row per model layer, none for the head. */
+     if (m->ehit) { for (int r = 0; r < i; r++) free(m->ehit[r]); free(m->ehit); m->ehit = NULL; }
+     free(m->L); free(m->cache); free(m->expert_scales); free(m->K); free(m->V); free(m->IK);
+-    m->L = NULL; m->cache = NULL; m->expert_scales = NULL; m->K = m->V = m->IK = NULL;
++    m->L = NULL; m->cache = NULL; m->expert_scales = NULL;
++    m->K = NULL; m->V = NULL; m->IK = NULL;
+     free(m->mtp_norm_emb); free(m->mtp_norm_hid);
+     q38_weight_free(&m->mtp_fc_emb); q38_weight_free(&m->mtp_fc_hid);
+     free(m->mtp_mixer.norm); q38_weight_free(&m->mtp_mixer.down); q38_weight_free(&m->mtp_mixer.up);
+@@ -89,9 +91,9 @@ static int lmb_q38_head_session_create(void *owner, uint32_t context_tokens, voi
+     if (!context_tokens || context_tokens > (uint32_t)c->max_positions) return -1;
+     LmbQ38HeadSession *s = (LmbQ38HeadSession *)calloc(1, sizeof *s);
+     if (!s) return -1;
+-    size_t kv = (size_t)c->kv_heads * context_tokens * (size_t)c->head_dim;
++    size_t cells = (size_t)c->kv_heads * context_tokens * (size_t)c->head_dim;
+     s->context = context_tokens;
+-    s->K = (float *)calloc(kv, sizeof(float)); s->V = (float *)calloc(kv, sizeof(float));
++    s->K = q38_kv_alloc(cells); s->V = q38_kv_alloc(cells);
+     s->IK = (float *)calloc((size_t)context_tokens * (size_t)c->idx_dim, sizeof(float));
+     s->pend = (float *)calloc((size_t)Q38_SPEC_ROWS * (size_t)c->hc_width, sizeof(float));
+     if (!s->K || !s->V || !s->IK || !s->pend) { lmb_q38_head_session_destroy(owner, s); return -1; }
+@@ -150,8 +152,8 @@ static int lmb_q38_head_open(Model *m, uint64_t memory_limit_bytes) {
+     m->L = (Layer *)calloc((size_t)c->layers + 1, sizeof(Layer));
+     m->cache = (LCache *)calloc((size_t)c->layers + 1, sizeof(LCache));
+     m->expert_scales = (Q38ExpertScaleCache *)calloc((size_t)c->layers + 1, sizeof(*m->expert_scales));
+-    m->K = (float **)calloc((size_t)c->layers + 1, sizeof(float *));
+-    m->V = (float **)calloc((size_t)c->layers + 1, sizeof(float *));
++    m->K = (Q38Kv **)calloc((size_t)c->layers + 1, sizeof(Q38Kv *));
++    m->V = (Q38Kv **)calloc((size_t)c->layers + 1, sizeof(Q38Kv *));
+     m->IK = (float **)calloc((size_t)c->layers + 1, sizeof(float *));
+     if (!m->L || !m->cache || !m->expert_scales || !m->K || !m->V || !m->IK) return -1;
+     m->expert_prefetch = 0;
 diff --git a/engine_patches/v41_boundary.h b/engine_patches/v41_boundary.h
 index 91a856d..ce9a2f8 100644
 --- a/engine_patches/v41_boundary.h
