@@ -902,7 +902,7 @@ index c6b8dec..1736a7f 100644
      uint32_t layers,h,vocab,context,eos,hc,rank,qh,kv,hd,rot,ih,id,budget,ratio;
      uint32_t experts,topk,inter,shared,kh,vh,kd,vd,conv,cd,ple,nd,nh,pd,pc;
 diff --git a/tools/prepare_cuda_segment.py b/tools/prepare_cuda_segment.py
-index a98d5bb..1812583 100644
+index a98d5bb..54131b9 100644
 --- a/tools/prepare_cuda_segment.py
 +++ b/tools/prepare_cuda_segment.py
 @@ -63,8 +63,9 @@ def qwen38(path):
@@ -981,21 +981,25 @@ index a98d5bb..1812583 100644
      text = once(text, "            L, ch->dev, ch->n_attn, np * 4 / 1048576.0, own / 1048576.0,\n"
                        "            (double)(L - ch->n_attn) * ",
                  "            LMB_CC_HI(L) - LMB_CC_LO, ch->dev, ch->n_attn, lmb_cc_hi < 0 ? \", lm_head too\" : \", a Segment's range\",\n"
-@@ -602,10 +622,14 @@ def main():
+@@ -602,10 +622,17 @@ def main():
          return qwen36_chain(path)
      lines = text.split("\n")
      begin = next(i for i, line in enumerate(lines) if "int expert_is_int4 = 1, expert_mixed = 0;" in line)
 -    end = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
 -    block = lines[begin:end - 1]
 -    if block[-1].strip() or block[-2].strip() != "}":
-+    q36c = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
-+    close = q36c - 1
-+    while close > begin and (not lines[close].strip() or lines[close].strip().startswith("#")
-+                             or "q36_gq_settle" in lines[close]):
-+        close -= 1
-+    if lines[close].strip() != "}":
-         raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
-+    block = lines[begin:close + 1]
+-        raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
++    sycl = next((i for i, line in enumerate(lines)
++                 if i > begin and line.strip() == "#ifdef COLI_SYCL"), None)
++    if sycl is not None:
++        block = lines[begin:sycl]
++        if not block or block[-1].strip() != "}":
++            raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
++    else:
++        end = next(i for i, line in enumerate(lines) if "q36c_start(&m);" in line)
++        block = lines[begin:end - 1]
++        if block[-1].strip() or block[-2].strip() != "}":
++            raise SystemExit("prepare_cuda_segment: the CUDA start block has moved")
      block = "\n".join(block)
      outside = "(l < lmb_gpu_lo || l >= lmb_gpu_hi)"
      # A Segment loads its own layers only. The tier sizes one slot table for
